@@ -1,0 +1,35 @@
+# Client data pack and raw data: the repo is public, these never go in it.
+# Put the data pack, saved TMS output and real API responses under data/raw/.
+/data/raw/
+/client/
+
+# Secrets. Only the placeholder file is committed.
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Frontend: dependencies and the build that FastAPI serves (built in Docker)
+node_modules/
+frontend/dist/
+
+# Logs
+*.log
+
+# Editors, OS and local tool settings
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.claude/settings.local.json
