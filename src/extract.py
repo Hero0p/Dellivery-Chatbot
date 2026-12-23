@@ -1,0 +1,275 @@
+"""What the customer means. Local checks first; Gemini sees masked text only when they cannot tell.
+
+The LLM only extracts: it turns a masked message into JSON. Code decides what happens next.
+Gemini never sees an address, a phone number or the customer's name. If Gemini is down, slow,
+not configured or returns bad JSON, the keyword fallback answers and the app still works.
+"""
+
+# ==========================================
+# 1. SETUP
+# ==========================================
+import logging
+import os
+import re
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Literal, TypedDict
+
+import httpx
+from pydantic import BaseModel
+
+from src import parsing, safety
+
+log = logging.getLogger(__name__)
+# httpx logs every URL at INFO. Ours hold no private data, but keep the logs quiet and uniform.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+PROMPT = (Path(__file__).resolve().parent / "prompts" / "extract.txt").read_text(encoding="utf-8")
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+TIMEOUT_SECONDS = 6.0  # the customer is waiting; after this the keyword fallback answers
+HTTP: httpx.Client | None = None
+
+
+class Intent(StrEnum):
+    RESCHEDULE = "reschedule"
+    FIX_ADDRESS = "fix_address"
+    PAY_ONLINE = "pay_online"
+    REFUSE = "refuse"
+    CONFIRM = "confirm"
+    DENY = "deny"
+    OPT_OUT = "opt_out"
+    ABUSE = "abuse"
+    ASKS_DISCOUNT = "asks_discount"
+    OFF_TOPIC = "off_topic"
+    UNCLEAR = "unclear"
+
+
+Day = Literal["today", "tomorrow", "day_after_tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+Slot = Literal["morning", "afternoon", "evening"]
+Language = Literal["en", "hinglish", "hi", "ta"]
+
+
+class Extraction(BaseModel):
+    """What Gemini must return. Anything that does not fit is rejected, and the keyword fallback answers."""
+
+    intent: Intent
+    day: Day | None = None
+    slot: Slot | None = None
+    language: Language | None = None
+
+
+class Understanding(TypedDict):
+    intent: str
+    day: str | None  # a day word; parsing.resolve_day() turns it into a date, never the LLM
+    slot: str | None
+    language: str
+    pincode: str | None  # parsed locally, as written; valid only if parsing.is_valid_pincode()
+    line1: str | None
+    landmark: str | None
+    source: str  # local, gemini or keywords
+    input_tokens: int  # Gemini tokens, for the cost per rescue (0 when Gemini was not asked)
+    output_tokens: int
+
+
+def nullable(values: tuple[str, ...]) -> dict[str, Any]:
+    return {"anyOf": [{"type": "string", "enum": list(values)}, {"type": "null"}]}
+
+
+RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "intent": {"type": "string", "enum": [intent.value for intent in Intent]},
+        "day": nullable(("today", "tomorrow", "day_after_tomorrow", *parsing.WEEKDAYS)),
+        "slot": nullable(parsing.SLOTS),
+        "language": nullable(("en", "hinglish", "hi", "ta")),
+    },
+    "required": ["intent", "day", "slot", "language"],
+}
+
+
+def http_client() -> httpx.Client:
+    global HTTP
+    if HTTP is None:
+        HTTP = httpx.Client(timeout=TIMEOUT_SECONDS)
+    return HTTP
+
+
+# ==========================================
+# 2. UNDERSTAND ONE MESSAGE
+# ==========================================
+def understand(text: str, customer_name: str | None = None) -> Understanding:
+    """The intent and details of one customer message, checked in the plan's order:
+    STOP, abuse, local parsing, then Gemini with masked text, then keywords."""
+    address = parsing.parse_address(text)
+    result = Understanding(
+        intent=Intent.UNCLEAR.value,
+        day=parsing.find_day(text),
+        slot=parsing.find_slot(text),
+        language=parsing.detect_language(text),
+        pincode=address["pincode"],
+        line1=address["line1"],
+        landmark=address["landmark"],
+        source="local",
+        input_tokens=0,
+        output_tokens=0,
+    )
+    # 1 and 2: STOP, then abuse. Local, and before anything else.
+    if safety.is_opt_out(text):
+        result["intent"] = Intent.OPT_OUT.value
+        return result
+    if safety.is_abusive(text):
+        result["intent"] = Intent.ABUSE.value
+        return result
+
+    # 3: dates, slots, yes or no, pincode and address.
+    intent = local_intent(text, result)
+    if intent:
+        result["intent"] = intent
+        return result
+
+    # 4: Gemini, only now, and only with masked text that cannot hold an address.
+    masked = safety.mask_for_llm(text, customer_name)
+    answer = ask_gemini(masked) if masked is not None else None
+    if answer is not None:
+        extraction, input_tokens, output_tokens = answer
+        result.update(
+            intent=extraction.intent.value,
+            day=result["day"] or extraction.day,
+            slot=result["slot"] or extraction.slot,
+            source="gemini",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
+        # Latin script could be English or Hinglish; Gemini tells those apart better than a word list.
+        if extraction.language and result["language"] == "en":
+            result["language"] = extraction.language
+        return result
+
+    result.update(intent=keyword_intent(text, result), source="keywords")
+    return result
+
+
+# ==========================================
+# 3. LOCAL RULES
+# ==========================================
+REFUSE_PHRASES = (
+    "don t want", "dont want", "do not want", "don t need", "do not need", "no longer", "not ordered",
+    "never ordered", "didn t order", "did not order", "not my order", "cancel", "return it", "send it back",
+    "take it back", "send back", "nahi chahiye", "nahin chahiye", "nhi chahiye", "nahi chaiye", "nhi chaiye",
+    "order nahi kiya", "order hi nahi kiya", "wapas le jao", "wapas bhej", "wapas karo", "cancel karo",
+    "नहीं चाहिए", "वापस ले", "वापस भेज", "ऑर्डर नहीं किया", "रद्द", "कैंसल",
+    "வேண்டாம்", "திருப்பி அனுப்ப", "ஆர்டர் செய்யவில்லை", "ரத்து",
+)
+
+
+def local_intent(text: str, found: Understanding) -> str | None:
+    """Step 3: what the message means from local parsing alone, or None if it is not clear.
+    An address is always settled here, because address text never goes to the LLM."""
+    if parsing.mentions_address(text):
+        return Intent.FIX_ADDRESS.value
+    # "Ghar pe nahi tha, parso subah" names a day and a slot: a reschedule, not a refusal.
+    if found["day"] and found["slot"] and not parsing.has_any(parsing.normalise(text), REFUSE_PHRASES):
+        return Intent.RESCHEDULE.value
+    if parsing.is_bare_yes(text):
+        return Intent.CONFIRM.value
+    if parsing.is_bare_no(text):
+        return Intent.DENY.value
+    return None
+
+
+# ==========================================
+# 4. GEMINI
+# ==========================================
+def ask_gemini(masked_text: str) -> tuple[Extraction, int, int] | None:
+    """Gemini's reading of a masked message, with its token counts. None if it is not configured,
+    fails, times out or returns anything but valid JSON for our schema."""
+    api_key = os.environ.get("GEMINI_API_KEY", "")
+    model = os.environ.get("GEMINI_MODEL", "")
+    if not api_key or not model:
+        return None
+    body = {
+        "systemInstruction": {"parts": [{"text": PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": masked_text}]}],
+        # Flash-Lite 3.x thinks at its lowest level, "minimal", by default, so no thinking setting is sent.
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseJsonSchema": RESPONSE_SCHEMA,
+            "temperature": 0,
+            "maxOutputTokens": 512,
+        },
+    }
+    try:
+        # The key goes in a header, never in the URL, so it cannot end up in a log line.
+        response = http_client().post(GEMINI_URL.format(model=model), json=body, headers={"x-goog-api-key": api_key})
+    except httpx.TransportError as error:
+        log.warning("Gemini unreachable (%s): using the keyword fallback", type(error).__name__)
+        return None
+    if response.status_code != 200:
+        log.warning("Gemini answered %d: using the keyword fallback", response.status_code)
+        return None
+    try:
+        data = response.json()
+        parts = data["candidates"][0]["content"]["parts"]
+        answer = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+        extraction = Extraction.model_validate_json(answer)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        log.warning("Gemini returned no valid JSON for our schema: using the keyword fallback")
+        return None
+    usage = data.get("usageMetadata", {})
+    thinking = usage.get("thoughtsTokenCount", 0)  # billed as output
+    return extraction, usage.get("promptTokenCount", 0), usage.get("candidatesTokenCount", 0) + thinking
+
+
+# ==========================================
+# 5. KEYWORD FALLBACK
+# ==========================================
+# Used when Gemini is not asked or fails. Not "free" alone: "I am free tomorrow" is a reschedule.
+DISCOUNT_WORDS = (
+    "discount", "refund", "cashback", "cash back", "free delivery", "for free", "coupon", "chhoot", "chhut",
+    "muft", "छूट", "डिस्काउंट", "रिफंड", "रिफ़ंड", "मुफ्त", "தள்ளுபடி", "ரீஃபண்ட்", "டிஸ்கவுண்ட்", "இலவச",
+)
+PAY_WORDS = (
+    "online", "upi", "gpay", "google pay", "phonepe", "phone pe", "paytm", "payment link", "pay link", "prepaid",
+    "net banking", "netbanking", "card", "ऑनलाइन", "यूपीआई", "भुगतान", "ஆன்லைன", "யுபிஐ", "செலுத்த",
+)
+OFF_TOPIC_WORDS = (
+    "cricket", "match", "score", "recommend", "weather", "movie", "film", "song", "news", "joke",
+    "मैच", "क्रिकेट", "मौसम", "மேட்ச்", "கிரிக்கெட்", "வானிலை",
+)
+DELIVERY_WORDS = (
+    "deliver", "delivery", "come", "send", "bring", "drop", "works", "fine", "ok", "okay", "available",
+    "bhej", "bhejo", "bhejna", "aa jao", "aao", "aana", "aaiye", "aa jaiye", "de do", "dena", "theek",
+    "chalega", "भेज", "भेजो", "भेजिए", "आ जाइए", "आइए", "आना", "दे दो", "ठीक",
+    "வாருங்கள்", "வந்து", "அனுப்ப", "கொண்டு",
+)
+# Words about this delivery. A message with none of them, that asks something, is off topic.
+DOMAIN_WORDS = (
+    "order", "delivery", "deliver", "parcel", "package", "courier", "cash", "cod", "payment", "pay", "product",
+    "item", "otp", "call", "missed", "phone band", "phone off", "busy", "travelling", "traveling",
+    "out of town", "ghar", "ऑर्डर", "डिलीवरी", "पार्सल", "कूरियर", "नकद", "फ़ोन", "फोन",
+    "ஆர்டர்", "டெலிவரி", "பார்சல்", "பணம்", "போன்",
+)
+
+
+def keyword_intent(text: str, found: Understanding) -> str:
+    """The intent from word lists alone, for when Gemini is not available."""
+    normalised = parsing.normalise(text)
+    tokens = normalised.split()
+    if parsing.has_any(normalised, DISCOUNT_WORDS) or re.search(r"\d+\s*%", text):
+        return Intent.ASKS_DISCOUNT.value
+    # Before refusals: "I don't want to pay cash, can I pay online?" is a way to pay, not a refusal.
+    if parsing.has_any(normalised, PAY_WORDS):
+        return Intent.PAY_ONLINE.value
+    if parsing.has_any(normalised, REFUSE_PHRASES):
+        return Intent.REFUSE.value
+    if parsing.has_any(normalised, OFF_TOPIC_WORDS):
+        return Intent.OFF_TOPIC.value
+    if (found["day"] or found["slot"]) and (parsing.has_any(normalised, DELIVERY_WORDS) or len(tokens) <= 3):
+        return Intent.RESCHEDULE.value
+    if tokens and tokens[0] in parsing.YES_WORDS:
+        return Intent.CONFIRM.value
+    if tokens and tokens[0] in parsing.NO_WORDS:
+        return Intent.DENY.value
+    if not parsing.has_any(normalised, DOMAIN_WORDS) and ("?" in text or len(tokens) >= 3):
+        return Intent.OFF_TOPIC.value
+    return Intent.UNCLEAR.value

@@ -85,9 +85,13 @@ Expected: `Tables and role ready. The app logs in as ndr_app.` Running it again 
 pytest -q
 ```
 
-Expected: `44 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
+Expected: `214 passed, 1 skipped, 1 warning`. The skipped test checks every reply template for promise wording (refund, discount, free delivery); it runs once the templates exist in Phase 4. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
 
-Without `TEST_DATABASE_URL` you get `18 passed, 26 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`. No test calls the real TMS: they use the fake one in `tests/fake_tms.py`.
+Without `TEST_DATABASE_URL` you get `188 passed, 27 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
+
+Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` is skipped too: `182 passed, 28 skipped` with no database.
+
+No test calls the real TMS or Gemini. They use the fake TMS in `tests/fake_tms.py` and the fake Gemini in `tests/conftest.py`, and any other call fails the test.
 
 ## 5. Build the React app and run everything on one URL
 
@@ -132,7 +136,40 @@ closed: 7 NDRs from the TMS, 7 new in Postgres
 
 That is the 2,000 seeded events plus those `scripts/enquiry.py` created, so your numbers grow each time you run the enquiry. Run it again and both lines say `0 new`. A few `500 on try 1` lines are normal. If you start a second run within a minute of the first, expect a `429, Retry-After 22.0` line: the TMS counts the limit per key across both runs, and the client waits as asked.
 
-## 8. Deploy to Railway
+## 8. Check message understanding, and turn on Gemini
+
+Measure the local rules on the client's 300 sample conversations (needs `client/`):
+
+```bash
+pytest -q tests/test_samples.py
+```
+
+Expected: `6 passed`. Gemini is off in tests, so this is the keyword fallback alone, the floor the app keeps when Gemini is down. The tests check that:
+- the first message gets the right intent at least 95% of the time (today 279 of 279);
+- every opt-out is caught, and nothing else counts as one;
+- the day, slot and address parts match the expected answers;
+- nothing that could reach Gemini still holds a phone number, an address or a customer name, over every message of all 300 samples.
+
+The rules were written while reading these samples, so expect lower accuracy on new wording. Our own hard cases come in Phase 5.
+
+To turn on Gemini, create an API key in Google AI Studio on a paid project, then set it in `.env`:
+
+| Setting | Value |
+|---|---|
+| `GEMINI_API_KEY` | the key |
+| `GEMINI_MODEL` | `gemini-3.1-flash-lite` |
+
+Then send it one message that the local rules cannot settle:
+
+```bash
+python -c "from dotenv import load_dotenv; load_dotenv(); from src import extract; print(extract.understand('Can the delivery boy come when my brother is around?'))"
+```
+
+Expected: `'source': 'gemini'` and `input_tokens` above 0. If it says `'source': 'keywords'`, a warning line above it says why, such as `Gemini answered 400`.
+
+The Gemini request has not been tried against the real API yet, because there was no key. It follows the Gemini docs, but this command is its first real test.
+
+## 9. Deploy to Railway
 
 The repo has a `Dockerfile` (it builds React, then runs Python) and a `railway.json` (Dockerfile build, `/health` health check, one replica, no sleeping).
 
@@ -159,7 +196,7 @@ The app does not use the database yet. Before it does (Phase 4), set up the Rail
 
 3. In the app service's Variables, set `KEY_ENCRYPTION_SECRET` and `DATABASE_URL`. Use the `ndr_app` login with the private host from the Postgres service's `DATABASE_URL`, not the public one.
 
-## 9. Before you commit: keep the data pack and secrets out of git
+## 10. Before you commit: keep the data pack and secrets out of git
 
 ```bash
 git check-ignore -v client/ndr_events.jsonl data/raw/ndr_events.jsonl .env .venv/ frontend/node_modules frontend/dist

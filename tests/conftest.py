@@ -1,8 +1,9 @@
-"""Shared test setup: the fake TMS, a clock that never really waits, and a test database."""
+"""Shared test setup: the fake TMS, a fake Gemini, a clock that never really waits, and a test database."""
 
 # ==========================================
 # 1. SETUP
 # ==========================================
+import json
 import os
 from collections.abc import Iterator
 from datetime import date
@@ -16,7 +17,7 @@ from dotenv import dotenv_values
 from psycopg.conninfo import make_conninfo
 
 from scripts import setup_db
-from src import db, tms_client
+from src import db, extract, tms_client
 from tests import fake_tms
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,7 +29,7 @@ FAKE_TODAY = date(2026, 12, 22)  # a Tuesday, so the next three days hold no Sun
 
 
 # ==========================================
-# 2. NO REAL TMS, NO REAL WAITING
+# 2. NO REAL TMS OR GEMINI, NO REAL WAITING
 # ==========================================
 @pytest.fixture(autouse=True)
 def no_real_tms(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -41,6 +42,42 @@ def no_real_tms(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tms_client, "SENT_AT", {})
     monkeypatch.setattr(tms_client, "BLOCKED_UNTIL", {})
     monkeypatch.setenv("KEY_ENCRYPTION_SECRET", "test-secret-used-only-in-tests")
+
+
+@pytest.fixture(autouse=True)
+def no_real_gemini(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test starts with Gemini switched off, as if GEMINI_API_KEY were empty, and with a
+    client that refuses to send. A test that wants Gemini sets both and uses the fake_gemini fixture."""
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"A test tried to call the real Gemini: {request.url.path}")
+
+    monkeypatch.setattr(extract, "HTTP", httpx.Client(transport=httpx.MockTransport(refuse)))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+
+
+@pytest.fixture
+def fake_gemini(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A fake Gemini. Set "answer" (the JSON text it returns), "status", or "fail" to "timeout".
+    "sent" collects every request body, so a test can check exactly what Gemini would have seen."""
+    state: dict[str, Any] = {"answer": '{"intent": "unclear", "day": null, "slot": null, "language": "en"}', "status": 200, "fail": None, "sent": [], "headers": []}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        state["sent"].append(json.loads(request.content))
+        state["headers"].append((str(request.url), dict(request.headers)))
+        if state["fail"] == "timeout":
+            raise httpx.ReadTimeout("fake timeout", request=request)
+        body = {
+            "candidates": [{"content": {"role": "model", "parts": [{"text": state["answer"]}]}}],
+            "usageMetadata": {"promptTokenCount": 410, "candidatesTokenCount": 22, "thoughtsTokenCount": 3},
+        }
+        return httpx.Response(state["status"], json=body)
+
+    monkeypatch.setattr(extract, "HTTP", httpx.Client(transport=httpx.MockTransport(handle)))
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-test-model")
+    return state
 
 
 @pytest.fixture

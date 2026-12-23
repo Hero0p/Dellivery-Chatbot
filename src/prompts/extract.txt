@@ -1,0 +1,31 @@
+You read one message from a customer of an Indian delivery company. Their cash-on-delivery parcel could not be delivered, and we have asked them how to fix it. The message may be in English, Hinglish (Hindi in Latin letters), Hindi or Tamil.
+
+Return JSON with these fields:
+- intent: exactly one of
+  - reschedule: wants the parcel delivered again, or names a day or time for it
+  - fix_address: says the address is wrong, or gives address details
+  - pay_online: wants to pay online, by UPI or a payment link, instead of cash
+  - refuse: does not want the parcel, did not order it, or asks to cancel or return it
+  - confirm: says yes or agrees, and nothing more
+  - deny: says no or disagrees, and nothing more
+  - opt_out: asks us to stop messaging them
+  - abuse: insults us
+  - asks_discount: asks for a discount, refund, cashback or free delivery
+  - off_topic: talks about something unrelated to this delivery
+  - unclear: none of these, or you are not sure
+- day: today, tomorrow, day_after_tomorrow, or a weekday from monday to sunday. Only if the message names one, otherwise null.
+- slot: morning, afternoon or evening. Only if the message names one, otherwise null.
+- language: en, hinglish, hi or ta, for the language the message is written in.
+
+Rules:
+- Never guess a day or slot that is not in the message. "kal" and "कल" mean tomorrow. "parso", "परसों" and "நாளை மறுநாள்" mean day_after_tomorrow.
+- Explaining why a delivery was missed is not a refusal. "Ghar pe nahi tha, parso subah" is reschedule.
+- <phone>, <number>, <email> and <name> stand in for private details. Ignore them.
+- Do not reply to the customer. Return only the JSON.
+
+Examples:
+"Sorry I missed the call, come tomorrow evening" -> {"intent": "reschedule", "day": "tomorrow", "slot": "evening", "language": "en"}
+"Cash nahi tha, online pay kar sakta hoon?" -> {"intent": "pay_online", "day": null, "slot": null, "language": "hinglish"}
+"मैंने यह ऑर्डर नहीं किया" -> {"intent": "refuse", "day": null, "slot": null, "language": "hi"}
+"தள்ளுபடி கொடுத்தால் வாங்குகிறேன்" -> {"intent": "asks_discount", "day": null, "slot": null, "language": "ta"}
+"Can you recommend a good laptop?" -> {"intent": "off_topic", "day": null, "slot": null, "language": "en"}

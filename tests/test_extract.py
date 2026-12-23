@@ -1,0 +1,137 @@
+"""Understanding one message: local rules first, then Gemini with masked text, then keywords."""
+
+# ==========================================
+# 1. SETUP
+# ==========================================
+import json
+from typing import Any
+
+import pytest
+
+from src import extract
+
+
+def gemini_text(request_body: dict[str, Any]) -> str:
+    return request_body["contents"][0]["parts"][0]["text"]
+
+
+# ==========================================
+# 2. LOCAL RULES
+# ==========================================
+def test_ghar_pe_nahi_tha_parso_subah_is_a_reschedule() -> None:
+    found = extract.understand("Ghar pe nahi tha, parso subah")
+    assert (found["intent"], found["day"], found["slot"], found["language"], found["source"]) == (
+        "reschedule", "day_after_tomorrow", "morning", "hinglish", "local",
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "intent"),
+    [("STOP", "opt_out"), ("stop bhejna band karo", "opt_out"), ("Kal subah mat aana, message band karo", "opt_out"), ("Stop wasting my time", "abuse")],
+)
+def test_stop_and_abuse_come_before_everything(text: str, intent: str) -> None:
+    assert extract.understand(text)["intent"] == intent
+
+
+def test_an_address_is_settled_locally() -> None:
+    found = extract.understand("The address is wrong. Flat 9, Rose Villa, MG Road, near Bus Stand, pin 560001")
+    assert (found["intent"], found["line1"], found["landmark"], found["pincode"]) == ("fix_address", "Flat 9, Rose Villa, MG Road", "Bus Stand", "560001")
+
+
+@pytest.mark.parametrize(("text", "intent"), [("Yes, correct", "confirm"), ("Haan sahi hai", "confirm"), ("No", "deny"), ("I am free tomorrow evening", "reschedule")])
+def test_clear_messages_never_reach_gemini(fake_gemini: dict[str, Any], text: str, intent: str) -> None:
+    assert extract.understand(text)["intent"] == intent
+    assert fake_gemini["sent"] == []
+
+
+# ==========================================
+# 3. GEMINI
+# ==========================================
+def test_a_valid_gemini_answer_is_used(fake_gemini: dict[str, Any]) -> None:
+    fake_gemini["answer"] = '{"intent": "reschedule", "day": null, "slot": "evening", "language": "hinglish"}'
+    found = extract.understand("Can the delivery boy come when my brother is around?")
+    assert (found["intent"], found["slot"], found["language"], found["source"]) == ("reschedule", "evening", "hinglish", "gemini")
+    # Thinking tokens are billed as output, so they count towards the cost per rescue.
+    assert (found["input_tokens"], found["output_tokens"]) == (410, 25)
+
+
+def test_a_day_we_parsed_beats_the_day_gemini_gives(fake_gemini: dict[str, Any]) -> None:
+    fake_gemini["answer"] = '{"intent": "reschedule", "day": "today", "slot": null, "language": "hinglish"}'
+    found = extract.understand("kal ho sakta hai kya, bhai hoga tab")
+    assert (found["intent"], found["day"], found["source"]) == ("reschedule", "tomorrow", "gemini")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [{"answer": "Sure! Here is the JSON you asked for."}, {"answer": '{"intent": "buy_now"}'}, {"answer": '{"intent": "reschedule", "day": "next week"}'}, {"status": 500}, {"status": 429}, {"fail": "timeout"}],
+)
+def test_bad_json_or_an_outage_uses_the_keywords(fake_gemini: dict[str, Any], failure: dict[str, Any]) -> None:
+    fake_gemini.update(failure)
+    found = extract.understand("Give me 15% discount and I will take it")
+    assert len(fake_gemini["sent"]) == 1
+    assert (found["intent"], found["source"], found["input_tokens"]) == ("asks_discount", "keywords", 0)
+
+
+def test_without_a_key_gemini_is_not_called() -> None:
+    # The autouse fixture removed GEMINI_API_KEY and makes any call to Gemini fail the test.
+    assert extract.understand("Who won the cricket match?")["source"] == "keywords"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "My address is wrong",
+        "Flat 9, Rose Villa, near Bus Stand, pin 560001",
+        "I stay behind the market on main road, when will you come?",
+        "Pincode is 400 021",
+        "My name is Ravi, when will you come?",
+        "मेरा नाम रवि है, कब आओगे?",
+    ],
+)
+def test_address_or_name_text_is_never_sent_to_gemini(fake_gemini: dict[str, Any], text: str) -> None:
+    extract.understand(text, "Ravi Kumar")
+    assert fake_gemini["sent"] == []
+
+
+def test_the_exact_text_sent_to_gemini_has_no_phone_or_name(fake_gemini: dict[str, Any]) -> None:
+    extract.understand("Ravi here, call me on 98765 43210 before you come, ok?", "Ravi Kumar")
+    body = fake_gemini["sent"][0]
+    assert gemini_text(body) == "<name> here, call me on <phone> before you come, ok?"
+    whole_request = json.dumps(body, ensure_ascii=False).lower()
+    assert "ravi" not in whole_request and "98765" not in whole_request and "43210" not in whole_request
+
+
+def test_the_request_shape(fake_gemini: dict[str, Any]) -> None:
+    extract.understand("What is this about?")
+    body = fake_gemini["sent"][0]
+    url, headers = fake_gemini["headers"][0]
+    assert url.endswith("/models/gemini-test-model:generateContent")
+    # The key goes in a header, never in the URL, so it cannot land in a log line.
+    assert headers["x-goog-api-key"] == "test-gemini-key" and "test-gemini-key" not in url
+    assert body["systemInstruction"]["parts"][0]["text"] == extract.PROMPT
+    assert body["generationConfig"]["responseMimeType"] == "application/json"
+    assert body["generationConfig"]["responseJsonSchema"]["properties"]["intent"]["enum"] == [intent.value for intent in extract.Intent]
+
+
+# ==========================================
+# 4. KEYWORD FALLBACK
+# ==========================================
+@pytest.mark.parametrize(
+    ("text", "intent"),
+    [
+        ("Give me 15% discount and I will take it", "asks_discount"),
+        ("Will I get a refund if I pay now?", "asks_discount"),
+        ("Can I pay by UPI instead?", "pay_online"),
+        ("I don't want to pay cash, can I pay online?", "pay_online"),
+        ("I did not order this, please cancel.", "refuse"),
+        ("मुझे नहीं चाहिए", "refuse"),
+        ("Who won the cricket match?", "off_topic"),
+        ("Can you recommend a good laptop?", "off_topic"),
+        ("Tomorrow works", "reschedule"),
+        ("kal bhej do", "reschedule"),
+        ("Yes but call me first", "confirm"),
+        ("hmm", "unclear"),
+    ],
+)
+def test_keyword_fallback(text: str, intent: str) -> None:
+    assert extract.understand(text)["intent"] == intent

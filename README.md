@@ -4,7 +4,11 @@ When a cash-on-delivery attempt fails (an NDR, non-delivery report), this agent 
 
 ## Status
 
-Work in progress. Phases 0 to 2 of [docs/plan.md](docs/plan.md) are done: a live skeleton, what the TMS sandbox really does, the discovery note, and the database with a TMS client that books each outcome once, even when the TMS fails or loses a response.
+Work in progress. Phases 0 to 3 of [docs/plan.md](docs/plan.md) are done:
+- a live skeleton;
+- what the TMS sandbox really does, and the discovery note;
+- the database, with a TMS client that books each outcome once, even when the TMS fails or loses a response;
+- reading customer messages in four languages. STOP, abuse, dates, slots and addresses are all handled locally. Gemini sees only masked text, and only when those checks cannot tell what the customer means.
 
 - **Live:** https://customer-chatbot-minimizing-rto-production.up.railway.app (health check at `/health`)
 - The problem, users, metrics, risks and open questions: [docs/discovery.md](docs/discovery.md)
