@@ -1,6 +1,6 @@
 # Project plan: Dellivery NDR rescue agent
 
-Save as `docs/plan.md`. The day numbers follow the 5-day placement in the brief. If your deadline differs, keep the order and use the cut list at the end.
+The day numbers follow the 5-day placement in the brief. If your deadline differs, keep the order and use the cut list at the end.
 
 ## Overview
 
@@ -31,7 +31,7 @@ TMS --poll/webhook--> jobs.py --> conversation.py --> tms_client.py --> TMS
 **Goal:** a public URL on day 1, and facts instead of guesses about the TMS.
 
 **Steps**
-1. Create the public GitHub repo. It must be created after the brief unlocked.
+1. Create the public GitHub repo.
 2. First commit: `.gitignore` (with `.env` and `data/raw/`), `.env.example`, `CLAUDE.md`, `README.md`.
 3. FastAPI app with `GET /health`, and a Dockerfile that builds React and then runs Python.
 4. Deploy to Railway with Postgres (see "Deployment").
@@ -54,8 +54,8 @@ TMS --poll/webhook--> jobs.py --> conversation.py --> tms_client.py --> TMS
 | 10 | Can `per_page` go above 50? | Faster loading |
 
 **Done when**
-- [ ] `https://<your-app>/health` returns 200 from your phone
-- [ ] All 10 answers are in `docs/tms_notes.md`
+- [x] `https://<your-app>/health` returns 200 from your phone
+- [x] All 10 answers are in `docs/tms_notes.md`
 
 ---
 
@@ -82,7 +82,7 @@ TMS --poll/webhook--> jobs.py --> conversation.py --> tms_client.py --> TMS
 
 ## Phase 2: Database and TMS client
 
-**Goal:** a client that stays correct when the TMS misbehaves. This is worth 15 points alone and supports another 15.
+**Goal:** a client that stays correct when the TMS misbehaves.
 
 **Tables (`scripts/schema.sql`)**
 
@@ -190,14 +190,14 @@ If the language field is empty, open in English plus the likely regional languag
 | `CONFIRMING` | Yes | `WRITING`, then `DONE` |
 | `CONFIRMING` | No, or a new detail | Update the draft, confirm again |
 | `DONE` | Repeats "yes" or says thanks | Short reply, no write |
-| `DONE` | Changes their mind | Depends on enquiry question 3: replace it, or hand over to ops |
+| `DONE` | Changes their mind | New decision number and key, show a new summary, `CONFIRMING`. The TMS replaces the old booking (`tms_notes.md` Q3) |
 | Any | STOP, abuse, or asks for a person | `OPTED_OUT`, `CLOSED` or `HUMAN` |
 
 A bare "yes" before any summary has been shown is not a confirmation.
 
-**Two problems in one chat:** keep a list of outcomes, for example a new address and a new slot. Show them in one summary and write them in order: address, payment, then re-attempt.
+**Two problems in one chat:** keep a list of outcomes, for example a new address and a new slot. Show them in one summary and write them in order: address, payment, then re-attempt. The re-attempt goes last because it closes the NDR.
 
-**After an address or prepaid update:** follow enquiry answers 1 and 2. If no re-attempt is booked automatically, ask for a slot, because a corrected address alone delivers nothing.
+**After an address or prepaid update:** once the TMS confirms it, ask for a day and slot too. The TMS books no re-attempt by itself (`tms_notes.md` Q1 and Q2), and a corrected address alone delivers nothing.
 
 **Eval endpoints:** exactly as in `CLAUDE.md`, behind `EVAL_HOOKS_ENABLED`.
 
@@ -258,8 +258,8 @@ One loop in `src/jobs.py`, started with the app:
 |---|---|
 | Contacted | Conversations with at least one message sent |
 | Resolved | Final outcome saved, including RTO and opt-out |
-| Rescued % | Re-attempt, address or prepaid confirmed in the TMS, divided by contacted |
-| Time to resolve | Median from first message to final outcome |
+| Rescued % | Re-attempt confirmed in the TMS, with or without an address or prepaid fix, divided by contacted |
+| Time to resolve | Median from first message to the final outcome confirmed in the TMS |
 | Cost per rescue | Total LLM cost divided by rescued |
 
 Label rescued as "booked", because the sandbox cannot show whether the parcel was delivered.

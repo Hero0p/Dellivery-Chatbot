@@ -4,10 +4,11 @@ When a cash-on-delivery attempt fails (an NDR, non-delivery report), this agent 
 
 ## Status
 
-Work in progress. This is the Phase 0 skeleton from [docs/plan.md](docs/plan.md): a FastAPI app that serves a React page and runs on Railway.
+Work in progress. Phase 0 of [docs/plan.md](docs/plan.md) is done: a live skeleton, and what the TMS sandbox really does.
 
 - **Live:** https://customer-chatbot-minimizing-rto-production.up.railway.app (health check at `/health`)
 - How to set up, run and deploy: [docs/instructions.md](docs/instructions.md)
+- What the TMS really does: [docs/tms_notes.md](docs/tms_notes.md)
 
 Eval results will be added as later phases land.
 

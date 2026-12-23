@@ -100,6 +100,8 @@ States: `OPENED`, `COLLECTING`, `CONFIRMING`, `WRITING`, `DONE`. Exits: `OPTED_O
 - One reminder, then hand over to ops. No proactive messages during quiet hours.
 - On refusal, confirm once and mark RTO. On abuse, close politely with the ops contact and no write.
 - Scope opt-outs by tenant and phone number, not by AWB.
+- A confirmed RTO is final: no TMS writes after it, even though the TMS would accept them.
+- An address or prepaid update books no re-attempt, so ask for a slot as well. Write the re-attempt last, because it closes the NDR.
 
 ## Python style
 
@@ -131,7 +133,7 @@ States: `OPENED`, `COLLECTING`, `CONFIRMING`, `WRITING`, `DONE`. Exits: `OPTED_O
 
 ## Configuration
 
-- Settings live in `.env`. Commit `.env.example` with placeholders. Create `.gitignore` in the first commit.
+- Settings live in `.env`. Commit `.env.example` with placeholders.
 - Fail at startup with a clear message if a required setting is missing.
 - If Gemini is down or `GEMINI_API_KEY` is empty, use the keyword fallback. The app must still work.
 - The repo is public. Never commit keys, passwords, the client's data pack or real API responses.
