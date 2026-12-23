@@ -49,7 +49,7 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
   | `/rto` | `{reason}` |
   | `/opt-out` | `{}` |
 
-- **Feed:** `GET /v1/ndr?status=open|closed&page=&per_page=` returns `{data, page, per_page, total, next_page}`. The NDR objects have no status field. Only the query tells open from closed.
+- **Feed:** `GET /v1/ndr?status=open|closed&page=&per_page=` returns `{data, page, per_page, total, next_page}`. `next_page` is the next page number, or null on the last page. The NDR objects have no status field. Only the query tells open from closed.
 - **When an NDR closes:** when a re-attempt is booked or an RTO is confirmed. Address-only, prepaid-only, failed and opted-out NDRs stay open, so polling must skip the ones we already handle and the customers who opted out.
 - **One NDR:** `GET /v1/ndr?awb=` returns the same list shape with one row.
 - **Shipment:** `GET /v1/shipments/{awb}` returns `{awb, brand, status, payment_mode, cod_amount, address, next_attempt, opted_out, timeline}`. `next_attempt` is null or `{date, slot}`.
@@ -75,12 +75,14 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
 - 3 of 57 attempts returned `500 INTERNAL` "Upstream timeout", about 5%. All were GETs, and a retry worked within two tries.
 - One lookup of an unknown AWB returned `500` twice, then `404`. A 5xx is not the real answer, so we retry before reading it.
 - No `429` at 28 requests a minute. Normal responses carry no rate-limit headers.
+- **Loading the whole feed** (`python -m scripts.load_ndrs`, 2026-12-23): 2,009 open and 7 closed NDRs, or the 2,000 seeded events plus 16 the enquiry made. 42 requests took 65 seconds. 5 of about 90 requests in two runs returned `500`, and each worked on the next try.
+- **`429` seen:** `Retry-After: 22`, a number of seconds. It came when a second run started within a minute of the first. The limit is counted per key on the TMS side, across processes, while our limiter only knows its own process. So run one process per key (CLAUDE.md: one worker), and obey `Retry-After`, which the client does.
 - Latency: median 0.11 s, max 0.53 s. The sandbox was not slow in this run, though the brief says it can be.
 
 ## Still open
 
 - **Sunday inside the window.** On a Tuesday, no Sunday falls between today and today+3, so the Sunday test also broke the 3-day rule. Re-run `scripts/enquiry.py` on a Thursday, Friday, Saturday or Sunday to see whether a Sunday gets its own error code.
-- **429 and `Retry-After`.** Not seen yet, so the header's format (seconds or a date) is unknown.
+- **`?awb=` on a closed NDR.** Does `GET /v1/ndr?awb=` find an NDR whose re-attempt is booked, or only open ones? Not tested.
 - **Landmark.** The address write accepts a `landmark`, but `ADDRESS_UPDATED` leaves it out. Check whether `GET /v1/shipments/{awb}` keeps it.
 - **Key scope.** Is an idempotency key unique per AWB or per tenant? Not tested.
 - **Other writes after opt-out.** Only a re-attempt was tested. Address, prepaid and RTO after opt-out are unknown.

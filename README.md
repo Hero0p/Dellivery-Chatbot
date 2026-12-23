@@ -4,7 +4,7 @@ When a cash-on-delivery attempt fails (an NDR, non-delivery report), this agent 
 
 ## Status
 
-Work in progress. Phases 0 and 1 of [docs/plan.md](docs/plan.md) are done: a live skeleton, what the TMS sandbox really does, and the discovery note.
+Work in progress. Phases 0 to 2 of [docs/plan.md](docs/plan.md) are done: a live skeleton, what the TMS sandbox really does, the discovery note, and the database with a TMS client that books each outcome once, even when the TMS fails or loses a response.
 
 - **Live:** https://customer-chatbot-minimizing-rto-production.up.railway.app (health check at `/health`)
 - The problem, users, metrics, risks and open questions: [docs/discovery.md](docs/discovery.md)

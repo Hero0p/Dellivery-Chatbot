@@ -46,7 +46,7 @@ src/db.py             one connection pool and the SQL functions
 src/prompts/          prompts as .txt files
 src/templates/        replies as JSON: en, hinglish, hi, ta
 frontend/             React app
-scripts/              schema.sql, roles.sql, enquiry.py
+scripts/              schema.sql, roles.sql, setup_db.py, enquiry.py, load_ndrs.py
 evals/                sample replay and our own hard cases
 tests/                pytest and the fake TMS
 docs/                 discovery.md, plan.md, instructions.md, tms_notes.md

@@ -1,0 +1,259 @@
+"""One Postgres connection pool and the SQL functions. Plain SQL, bound parameters only."""
+
+# ==========================================
+# 1. SETUP
+# ==========================================
+import base64
+import hashlib
+import os
+import secrets
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import psycopg
+from cryptography.fernet import Fernet, InvalidToken
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
+POOL: ConnectionPool | None = None
+
+# Columns of a write plus what is needed to send it: the tenant (for the key) and the AWB.
+WRITE_SELECT = """
+    SELECT w.id, w.conversation_id, w.action, w.payload, w.idempotency_key,
+           w.status, w.tries, w.last_error, s.id AS shipment_id, s.tenant_id, s.awb
+    FROM tms_writes w
+    JOIN conversations c ON c.id = w.conversation_id
+    JOIN shipments s ON s.id = c.shipment_id
+"""
+
+
+# ==========================================
+# 2. CONNECTION POOL
+# ==========================================
+def open_pool(conninfo: str | None = None) -> None:
+    """Open the one pool. The app passes nothing and logs in as ndr_app through DATABASE_URL."""
+    global POOL
+    conninfo = conninfo or os.environ.get("DATABASE_URL", "")
+    if not conninfo:
+        raise RuntimeError("Set DATABASE_URL in .env: the ndr_app login for Postgres.")
+    POOL = ConnectionPool(
+        conninfo,
+        min_size=1,
+        max_size=5,
+        kwargs={"row_factory": dict_row},
+        check=ConnectionPool.check_connection,  # Railway may drop idle connections
+        open=True,
+    )
+
+
+def close_pool() -> None:
+    global POOL
+    if POOL is not None:
+        POOL.close()
+        POOL = None
+
+
+@contextmanager
+def connection() -> Iterator[psycopg.Connection]:
+    """A connection whose transaction commits when the block ends, or rolls back on an error."""
+    if POOL is None:
+        raise RuntimeError("Call db.open_pool() first.")
+    with POOL.connection() as conn:
+        yield conn
+
+
+# ==========================================
+# 3. TMS KEYS
+# ==========================================
+def hash_key(api_key: str) -> str:
+    """How a key is looked up. TMS keys are long and random, so a plain SHA-256 is enough."""
+    return hashlib.sha256(api_key.encode()).hexdigest()
+
+
+def fernet() -> Fernet:
+    secret = os.environ.get("KEY_ENCRYPTION_SECRET", "")
+    if not secret:
+        raise RuntimeError("Set KEY_ENCRYPTION_SECRET in .env: it encrypts the stored TMS keys.")
+    # Fernet needs exactly 32 bytes. SHA-256 turns any long secret into that.
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
+
+
+def save_tenant(api_key: str) -> int:
+    """The tenant id for this key, adding the tenant the first time the key is seen."""
+    key_hash = hash_key(api_key)
+    with connection() as conn:
+        row = conn.execute(
+            "INSERT INTO tenants (key_hash, encrypted_key) VALUES (%s, %s)"
+            " ON CONFLICT (key_hash) DO NOTHING RETURNING id",
+            (key_hash, fernet().encrypt(api_key.encode()).decode()),
+        ).fetchone()
+        if row is None:
+            row = conn.execute("SELECT id FROM tenants WHERE key_hash = %s", (key_hash,)).fetchone()
+    return row["id"]
+
+
+def get_tenant_key(tenant_id: int) -> str:
+    """The decrypted TMS key. Never log or return it outside the TMS client."""
+    with connection() as conn:
+        row = conn.execute("SELECT encrypted_key FROM tenants WHERE id = %s", (tenant_id,)).fetchone()
+    if row is None:
+        raise RuntimeError(f"No tenant {tenant_id}.")
+    try:
+        return fernet().decrypt(row["encrypted_key"].encode()).decode()
+    except InvalidToken:
+        raise RuntimeError("Cannot decrypt a stored TMS key: KEY_ENCRYPTION_SECRET has changed.") from None
+
+
+# ==========================================
+# 4. SHIPMENTS AND CONVERSATIONS
+# ==========================================
+def save_shipments(tenant_id: int, ndrs: list[dict[str, Any]]) -> int:
+    """Store NDRs from the TMS feed. Ones already stored are skipped. Returns how many were new."""
+    rows = [
+        (
+            tenant_id,
+            ndr["awb"],
+            ndr["ndr_id"],
+            ndr["reason_code"],
+            ndr["brand"],
+            ndr["customer"]["phone"],
+            ndr["customer"].get("preferred_language"),
+            Jsonb(ndr),
+        )
+        for ndr in ndrs
+    ]
+    with connection() as conn, conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO shipments (tenant_id, awb, ndr_id, reason, brand, phone, language, raw)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
+            " ON CONFLICT (tenant_id, ndr_id) DO NOTHING",
+            rows,
+        )
+        return cur.rowcount
+
+
+def start_conversation(shipment_id: int) -> int:
+    """The conversation for this shipment, created with a long random chat token if there is none."""
+    with connection() as conn:
+        row = conn.execute(
+            "INSERT INTO conversations (shipment_id, token) VALUES (%s, %s)"
+            " ON CONFLICT (shipment_id) DO NOTHING RETURNING id",
+            (shipment_id, secrets.token_urlsafe(32)),
+        ).fetchone()
+        if row is None:
+            row = conn.execute(
+                "SELECT id FROM conversations WHERE shipment_id = %s", (shipment_id,)
+            ).fetchone()
+    return row["id"]
+
+
+# ==========================================
+# 5. TMS WRITES
+# ==========================================
+def get_write_context(conversation_id: int) -> dict[str, Any]:
+    """What a new write needs: tenant, shipment, AWB and the current decision number."""
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT c.decision_number, s.id AS shipment_id, s.tenant_id, s.awb"
+            " FROM conversations c JOIN shipments s ON s.id = c.shipment_id WHERE c.id = %s",
+            (conversation_id,),
+        ).fetchone()
+    if row is None:
+        raise RuntimeError(f"No conversation {conversation_id}.")
+    return row
+
+
+def rto_confirmed(shipment_id: int) -> bool:
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM tms_writes w JOIN conversations c ON c.id = w.conversation_id"
+            " WHERE c.shipment_id = %s AND w.action = 'rto' AND w.status = 'CONFIRMED') AS done",
+            (shipment_id,),
+        ).fetchone()
+    return row["done"]
+
+
+def insert_write(
+    conversation_id: int, action: str, payload: dict[str, Any], idempotency_key: str
+) -> dict[str, Any]:
+    """Step 1 of a safe write: save it as PENDING and commit before the TMS is called.
+    If the key is already saved, return that write instead: it is the same decision."""
+    with connection() as conn:
+        conn.execute(
+            "INSERT INTO tms_writes (conversation_id, action, payload, idempotency_key)"
+            " VALUES (%s, %s, %s, %s) ON CONFLICT (idempotency_key) DO NOTHING",
+            (conversation_id, action, Jsonb(payload), idempotency_key),
+        )
+        return conn.execute(WRITE_SELECT + " WHERE w.idempotency_key = %s", (idempotency_key,)).fetchone()
+
+
+def confirm_write(write_id: int, tries: int, found_by: str) -> bool:
+    """Mark a write CONFIRMED and add it to our timeline, once. False if it was not PENDING."""
+    return finish_write(write_id, "CONFIRMED", tries, None, {"found_by": found_by})
+
+
+def reject_write(write_id: int, tries: int, error: str) -> bool:
+    """Mark a write REJECTED: the TMS gave a real answer that retrying will not change."""
+    return finish_write(write_id, "REJECTED", tries, error, {"error": error})
+
+
+def finish_write(
+    write_id: int, status: str, tries: int, error: str | None, details: dict[str, Any]
+) -> bool:
+    with connection() as conn:
+        # "AND status = 'PENDING'" makes this run once, even if a chat and the background job
+        # finish the same write at the same moment.
+        row = conn.execute(
+            "UPDATE tms_writes w SET status = %s, tries = tries + %s, last_error = %s, updated_at = now()"
+            " FROM conversations c"
+            " WHERE w.id = %s AND w.status = 'PENDING' AND c.id = w.conversation_id"
+            " RETURNING w.action, c.shipment_id",
+            (status, tries, error, write_id),
+        ).fetchone()
+        if row is None:
+            return False
+        add_timeline_event(
+            conn,
+            row["shipment_id"],
+            f"TMS_WRITE_{status}",
+            {"write_id": write_id, "action": row["action"], **details},
+        )
+    return True
+
+
+def note_write_failure(write_id: int, tries: int, error: str) -> None:
+    """Retries ran out and the write is not in the TMS yet. It stays PENDING for the background job."""
+    with connection() as conn:
+        conn.execute(
+            "UPDATE tms_writes SET tries = tries + %s, last_error = %s, updated_at = now()"
+            " WHERE id = %s AND status = 'PENDING'",
+            (tries, error, write_id),
+        )
+
+
+def pending_writes(min_age_seconds: int) -> list[dict[str, Any]]:
+    """PENDING writes, oldest first. Ones touched in the last min_age_seconds are left alone,
+    because a chat may still be sending them."""
+    with connection() as conn:
+        return conn.execute(
+            WRITE_SELECT
+            + " WHERE w.status = 'PENDING' AND w.updated_at <= now() - make_interval(secs => %s)"
+            " ORDER BY w.id",
+            (min_age_seconds,),
+        ).fetchall()
+
+
+# ==========================================
+# 6. TIMELINE
+# ==========================================
+def add_timeline_event(
+    conn: psycopg.Connection, shipment_id: int, event_type: str, details: dict[str, Any]
+) -> None:
+    """Insert only: the app role cannot change or delete a timeline event.
+    Takes the caller's connection, so the event commits together with the change it records."""
+    conn.execute(
+        "INSERT INTO timeline_events (shipment_id, type, details) VALUES (%s, %s, %s)",
+        (shipment_id, event_type, Jsonb(details)),
+    )

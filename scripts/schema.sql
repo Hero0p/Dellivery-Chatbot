@@ -1,0 +1,120 @@
+-- Tables for the NDR rescue agent. Run as the owner role. Safe to re-run.
+-- Times are timestamptz (stored in UTC). Date rules use Asia/Kolkata in code.
+
+-- ==========================================
+-- 1. TENANTS AND SHIPMENTS
+-- ==========================================
+-- One row per TMS key. The key is stored encrypted and found by its hash.
+CREATE TABLE IF NOT EXISTS tenants (
+    id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    key_hash      text NOT NULL UNIQUE,
+    encrypted_key text NOT NULL,
+    created_at    timestamptz NOT NULL DEFAULT now()
+);
+
+-- One row per NDR. Every sandbox key gets its own copy of the same events,
+-- so an NDR is unique per tenant, not globally.
+CREATE TABLE IF NOT EXISTS shipments (
+    id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    tenant_id  bigint NOT NULL REFERENCES tenants (id),
+    awb        text NOT NULL,
+    ndr_id     text NOT NULL,
+    reason     text NOT NULL,
+    brand      text NOT NULL,
+    phone      text NOT NULL,
+    language   text,                 -- the TMS preferred_language: only a hint
+    raw        jsonb NOT NULL,       -- the NDR exactly as the TMS sent it
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, ndr_id)
+);
+CREATE INDEX IF NOT EXISTS shipments_tenant_awb ON shipments (tenant_id, awb);
+
+
+-- ==========================================
+-- 2. CONVERSATIONS AND MESSAGES
+-- ==========================================
+CREATE TABLE IF NOT EXISTS conversations (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    shipment_id     bigint NOT NULL UNIQUE REFERENCES shipments (id),
+    state           text NOT NULL DEFAULT 'OPENED' CHECK (state IN (
+                        'OPENED', 'COLLECTING', 'CONFIRMING', 'WRITING', 'DONE',
+                        'OPTED_OUT', 'CLOSED', 'HUMAN')),
+    language        text,
+    draft           jsonb NOT NULL DEFAULT '[]',   -- outcomes agreed so far, in write order
+    decision_number integer NOT NULL DEFAULT 1,    -- goes up on a real change of mind
+    remind_at       timestamptz,
+    token           text NOT NULL UNIQUE,          -- the /chat/:token link
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    conversation_id bigint NOT NULL REFERENCES conversations (id),
+    sender          text NOT NULL CHECK (sender IN ('customer', 'bot', 'agent')),
+    text            text NOT NULL,
+    sent_at         timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS messages_conversation ON messages (conversation_id, id);
+
+
+-- ==========================================
+-- 3. TMS WRITES AND THE TIMELINE
+-- ==========================================
+-- A write is saved here, with its idempotency key, before the TMS is called.
+-- Every retry reuses the saved key, so the TMS books it once.
+CREATE TABLE IF NOT EXISTS tms_writes (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    conversation_id bigint NOT NULL REFERENCES conversations (id),
+    action          text NOT NULL CHECK (action IN ('reattempt', 'address', 'prepaid', 'rto', 'opt_out')),
+    payload         jsonb NOT NULL,                -- the exact body sent to the TMS
+    idempotency_key text NOT NULL UNIQUE,
+    status          text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'CONFIRMED', 'REJECTED')),
+    tries           integer NOT NULL DEFAULT 0,
+    last_error      text,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS tms_writes_pending ON tms_writes (id) WHERE status = 'PENDING';
+
+-- Our own record of what happened. The app role can only insert and read it.
+CREATE TABLE IF NOT EXISTS timeline_events (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    shipment_id bigint NOT NULL REFERENCES shipments (id),
+    type        text NOT NULL,
+    details     jsonb NOT NULL DEFAULT '{}',
+    at          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS timeline_events_shipment ON timeline_events (shipment_id, id);
+
+
+-- ==========================================
+-- 4. OPT-OUTS, BRANDS AND LLM COST
+-- ==========================================
+-- By tenant and phone, not by AWB: the TMS blocks only the one AWB (tms_notes.md Q8),
+-- and one test's STOP must not silence another tenant's customer with the same seeded phone.
+CREATE TABLE IF NOT EXISTS opt_outs (
+    id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    tenant_id  bigint NOT NULL REFERENCES tenants (id),
+    phone      text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, phone)
+);
+
+CREATE TABLE IF NOT EXISTS brand_config (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    brand           text NOT NULL UNIQUE,
+    tone            text NOT NULL DEFAULT 'friendly',
+    languages       text[] NOT NULL DEFAULT '{en,hinglish,hi,ta}',
+    allowed_actions text[] NOT NULL DEFAULT '{reattempt,address,prepaid,rto}'
+);
+
+CREATE TABLE IF NOT EXISTS llm_calls (
+    id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    conversation_id bigint NOT NULL REFERENCES conversations (id),
+    model           text NOT NULL,
+    input_tokens    integer NOT NULL,
+    output_tokens   integer NOT NULL,
+    cost_usd        numeric(12, 6) NOT NULL,
+    called_at       timestamptz NOT NULL DEFAULT now()
+);
