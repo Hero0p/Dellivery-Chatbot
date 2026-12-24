@@ -95,16 +95,16 @@ def test_three_pages_all_loaded_no_duplicates(fake: dict[str, Any], monkeypatch:
     added = []
 
     def new_ndr_arrives(request: httpx.Request) -> httpx.Response:
-        # A new NDR lands on page 1 while we read page 2, pushing one row we already have onto page 2.
+        # A new NDR arrives while we read page 2. The sandbox puts it at the end of the feed.
         if request.url.params.get("page") == "2" and not added:
-            added.append(fake_tms.add_ndr(fake, newest=True))
+            added.append(fake_tms.add_ndr(fake))
         return fake_tms.handle(fake, request)
 
     monkeypatch.setattr(tms_client, "HTTP", httpx.Client(transport=httpx.MockTransport(new_ndr_arrives), base_url="http://fake-tms"))
     ndrs = tms_client.list_ndrs("key-A")
     ids = [n["ndr_id"] for n in ndrs]
     assert requests_to(fake, "GET", "/v1/ndr") == 3
-    assert len(ids) == len(set(ids)) == 120
+    assert len(ids) == len(set(ids)) == 121 and ids[-1] == added[0]["ndr_id"]
 
 
 def test_get_ndr_fetches_one_awb_without_paging(fake: dict[str, Any]) -> None:

@@ -52,6 +52,7 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
   | `/opt-out` | `{}` |
 
 - **Feed:** `GET /v1/ndr?status=open|closed&page=&per_page=` returns `{data, page, per_page, total, next_page}`. `next_page` is the next page number, or null on the last page. The NDR objects have no status field. Only the query tells open from closed.
+  - **Order: oldest first, and a new NDR goes at the end** (2026-12-24, fresh key). Page 1 held the first seeded NDRs. A new sandbox NDR took `total` from 2000 to 2001 and appeared first on page 41, not on page 1. So new NDRs are found by reading from the last page back, which is what the background job does. The page-1 order is not sorted by `attempted_at`.
 - **When an NDR closes:** when a re-attempt is booked or an RTO is confirmed. Address-only, prepaid-only, failed and opted-out NDRs stay open, so polling must skip the ones we already handle and the customers who opted out.
 - **One NDR:** `GET /v1/ndr?awb=` returns the same list shape with one row. It still finds the NDR after a re-attempt closes it (2026-12-24). Its row has a `status` field, `open` on an open NDR, which feed rows do not have.
 - **Shipment:** `GET /v1/shipments/{awb}` returns `{awb, brand, status, payment_mode, cod_amount, address, next_attempt, opted_out, timeline}`. `next_attempt` is null or `{date, slot}`. `address` is `{line1, landmark, city, pincode}` and keeps the landmark we send, although the `ADDRESS_UPDATED` event leaves it out (2026-12-24).
@@ -70,7 +71,8 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
   | 422 | `BAD_SLOT` | slot must be morning, afternoon or evening |
   | 500 | `INTERNAL` | Upstream timeout |
 
-- **Sandbox tenant:** `POST /v1/sandbox/tenants {"name"}` returns `201 {tenant_id, api_key, ndr_events: 2000}`. It needs no key: a call without `Authorization` worked (2026-12-24). Each tenant has its own AWB and NDR id prefix.
+- **Sandbox tenant:** `POST /v1/sandbox/tenants {"name"}` returns `201 {tenant_id, api_key, ndr_events: 2000}`. It needs no key: a call without `Authorization` worked (2026-12-24). Each tenant has its own AWB and NDR id prefix. The seeded NDRs have `attempted_at` spread over the 5 days before the key was made, the newest about a minute before (2026-12-24). So in the sandbox about 170 seeded NDRs are always less than a day old.
+- **Webhook:** `POST /v1/webhooks {"url"}` returns `200 {url}`. It accepted a plain `http://` URL without checking it (2026-12-24). The TMS docs page says it sends `ndr.created` events. We have not seen one arrive yet.
 - **Sandbox NDR:** `POST /v1/sandbox/ndr {"reason_code", "language", "customer_name"}` returns `201` with a full NDR. It reuses a seeded customer's phone and address, and only the name is ours. So in tests, phone numbers repeat across shipments.
 
 ## Reliability
@@ -79,6 +81,7 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
 - One lookup of an unknown AWB returned `500` twice, then `404`. A 5xx is not the real answer, so we retry before reading it.
 - No `429` at 28 requests a minute. Normal responses carry no rate-limit headers.
 - **Loading the whole feed** (`python -m scripts.load_ndrs`, 2026-12-23): 2,009 open and 7 closed NDRs, or the 2,000 seeded events plus 16 the enquiry made. 42 requests took 65 seconds. 5 of about 90 requests in two runs returned `500`, and each worked on the next try.
+- **The background job's first walk** (2026-12-24, fresh key): all 2,000 seeded NDRs in about 2.5 minutes, in bursts of about 20 requests, because the poller leaves 10 a minute for customer writes. After that a poll with nothing new costs 2 requests. A sandbox NDR created while the app ran became a conversation 41 seconds later.
 - **`429` seen:** `Retry-After: 22`, a number of seconds. It came when a second run started within a minute of the first. The limit is counted per key on the TMS side, across processes, while our limiter only knows its own process. So run one process per key (CLAUDE.md: one worker), and obey `Retry-After`, which the client does.
 - **Eval smoke run** (`scripts/eval_smoke.py`, 2026-12-24): 7 conversations through the app, about 35 TMS requests on one fresh key, 15 seconds apart per case. 3 returned `500` and worked on the next try. No `429`.
 - Latency: median 0.11 s, max 0.53 s. The sandbox was not slow in this run, though the brief says it can be.
@@ -88,4 +91,5 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
 - **Key scope.** Is an idempotency key unique per AWB or per tenant? Not tested.
 - **Other writes after opt-out.** Only a re-attempt was tested. Address, prepaid and RTO after opt-out are unknown.
 - **A write that fails with a 5xx or times out.** Not seen yet, so we do not know whether it can still apply. Our code assumes it might (CLAUDE.md: a timeout on a write means "unknown").
-- **Webhook payload.** `POST /v1/webhooks` was not tried. That is for Phase 5.
+- **Webhook delivery.** Registering works, but no event has been seen arriving, so its body and how often it drops events are unknown. Our endpoint only brings the next poll forward and never reads the body.
+- **Closing during a poll.** When an NDR closes, it leaves the open feed, so the rows after it presumably move back a page. Not seen directly. The job's walk from the last page back would still read them.

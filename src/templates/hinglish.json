@@ -55,6 +55,7 @@
     "handover": "Zaroor. Hamari team se koi aapse sampark karega.",
     "no_promise": "Sorry, hum is order ki keemat nahi badal sakte.",
     "off_topic": "Sorry, hum sirf aapki {brand} delivery mein madad kar sakte hain.",
-    "unclear": "Sorry, hum samajh nahi paaye."
+    "unclear": "Sorry, hum samajh nahi paaye.",
+    "reminder": "Aapke {brand} order ke baare mein ek reminder: upar wale message ka jawab dijiye, taaki hum delivery kar sakein."
   }
 }

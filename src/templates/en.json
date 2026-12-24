@@ -55,6 +55,7 @@
     "handover": "Sure. Someone from our team will contact you.",
     "no_promise": "Sorry, we cannot change the price of this order.",
     "off_topic": "Sorry, we can only help with your {brand} delivery.",
-    "unclear": "Sorry, we did not understand that."
+    "unclear": "Sorry, we did not understand that.",
+    "reminder": "A reminder about your {brand} order: please reply to our message above, so we can deliver it."
   }
 }

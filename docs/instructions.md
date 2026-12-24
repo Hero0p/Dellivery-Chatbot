@@ -85,11 +85,11 @@ Expected: `Tables and role ready. The app logs in as ndr_app.` Running it again 
 pytest -q
 ```
 
-Expected: `299 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
+Expected: `321 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
 
-Without `TEST_DATABASE_URL` you get `212 passed, 87 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
+Without `TEST_DATABASE_URL` you get `218 passed, 103 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
 
-Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` is skipped too: `206 passed, 88 skipped` with no database.
+Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` is skipped too: `212 passed, 104 skipped` with no database.
 
 No test calls the real TMS or Gemini. They use the fake TMS in `tests/fake_tms.py` and the fake Gemini in `tests/conftest.py`, and any other call fails the test.
 
@@ -110,7 +110,7 @@ Expected:
 - http://127.0.0.1:8000/, `/ops` and `/chat/anything` show the "Dellivery NDR rescue" placeholder page.
 - http://127.0.0.1:8000/api/anything returns `404`.
 
-Without the build, `/health` still works and the pages return `404`. The log shows `Started. Eval hooks are off.` Every log line, uvicorn's too, goes through the masking filter, so long numbers show as `<number>`, even the client's port.
+Without the build, `/health` still works and the pages return `404`. The log shows `Started. Eval hooks are off. Polling is off, because TMS_API_KEY is not set` (or `on`), then `This process runs the background jobs.` Every log line, uvicorn's too, goes through the masking filter, so long numbers show as `<number>`, even the client's port.
 
 To work on the frontend with live reload, keep uvicorn running and run `npm run dev` in `frontend/`. Open http://localhost:5173. Vite forwards `/api` and `/health` to port 8000.
 
@@ -169,7 +169,7 @@ python -c "from dotenv import load_dotenv; load_dotenv(); from src import extrac
 
 Expected: `'source': 'gemini'` and `input_tokens` above 0. If it says `'source': 'keywords'`, a warning line above it says why, such as `Gemini answered 400`.
 
-The Gemini request has not been tried against the real API yet, because there was no key. It follows the Gemini docs, but this command is its first real test.
+First real run, 2026-12-24 with `gemini-3.5-flash-lite`: `'source': 'gemini'`, intent `reschedule`, 647 input and 23 output tokens, about 0.02 rupees.
 
 ## 9. Talk to the bot through the eval endpoints
 
@@ -214,7 +214,44 @@ Expected: about two minutes. It prints 7 conversations with the shipment after e
 
 The same command checks the live app: `python -m scripts.eval_smoke https://<your-app>`. The app and the script must use the same `TMS_BASE_URL`.
 
-## 10. Deploy to Railway
+## 10. Watch the background job
+
+The app runs one background loop beside the web server. Every few seconds it:
+1. retries TMS writes left `PENDING`, with their saved keys, and tells the customer once the TMS confirms;
+2. sends the one reminder to a customer who has not answered for `REMINDER_AFTER_MINUTES`, and after the same wait again hands the chat to the desk (state `HUMAN`, no message);
+3. polls the NDR feed of `TMS_API_KEY` once a minute, or sooner when the webhook calls;
+4. opens a conversation for each new NDR, newest first, keeping at most `MAX_ACTIVE_CONVERSATIONS` open at once.
+
+Openings and reminders wait while `QUIET_HOURS` (IST) lasts. Replies to the customer never wait, and the eval endpoints ignore quiet hours. A conversation started through `/api/eval/*` gets no reminder, because its caller drives it.
+
+The job only contacts customers whose delivery failed **after it first saw your key**. NDRs already in the feed then, such as the 2,000 seeded ones, are stored but left to the desk as the backlog. That is our assumption, to confirm with the client.
+
+If your database was set up before Phase 5, run `python -m scripts.setup_db` again first. It adds two columns and changes nothing else.
+
+To see it work, set these in `.env` and start the app as in step 5:
+
+| Setting | Value |
+|---|---|
+| `TMS_API_KEY` | your sandbox key |
+| `REMINDER_AFTER_MINUTES` | `1`, so the reminder and the handover come quickly |
+
+Expected in the log:
+- `Started. Eval hooks are off. Polling is on.`, then `This process runs the background jobs.`
+- The first time a key is seen, `Poll: ... new NDRs` lines for about 2.5 minutes while it stores the whole feed. It starts no conversations for them.
+
+Then make a new NDR on your key (the command is in step 9). Within about a minute the log says `Poll: 1 new NDRs` and `Started 1 conversations`, and the opening is in the `messages` table. With no reply, a reminder follows after a minute, and the conversation is `HUMAN` a minute after that. The ops console in Phase 6 will show this without SQL.
+
+If two copies of the app share one database, only one runs the loop: the other logs `Another process runs the background jobs.` and takes over when the first stops.
+
+The TMS can also call the app when an NDR is created, which brings the next poll forward. Polling works without it. Register the live app once:
+
+```bash
+python -m scripts.register_webhook https://customer-chatbot-minimizing-rto-production.up.railway.app
+```
+
+Expected: `The TMS will send ndr.created events to https://.../api/webhooks/ndr`. The endpoint never reads what the TMS sends. Calls closer than 15 seconds apart change nothing, so nobody can use it to burn the rate limit.
+
+## 11. Deploy to Railway
 
 The repo has a `Dockerfile` (it builds React, then runs Python) and a `railway.json` (Dockerfile build, `/health` health check, one replica, no sleeping).
 
@@ -262,7 +299,14 @@ From Phase 4 the app uses the database and **stops at startup without its settin
 
    Expected: `7 of 7 cases passed.`
 
-## 11. Before you commit: keep the data pack and secrets out of git
+**Phase 5 (the background job)** adds two columns and starts polling. Before you push it:
+
+1. Run `python -m scripts.setup_db` against the Railway database again, as in step 2 above. It adds the `proactive` and `reminded` columns; without them the job fails.
+2. In the app service's Variables, add `TMS_API_KEY` (your own sandbox key). Optionally set `REMINDER_AFTER_MINUTES` (`1` for a demo, `60` by default), `QUIET_HOURS` (`21:00-08:00` by default) and `MAX_ACTIVE_CONVERSATIONS` (`20` by default).
+3. Push. Expected in the deploy log: `Polling is on.`, `This process runs the background jobs.`, and for about 2.5 minutes `Poll: ... new NDRs` while it stores your key's feed. No conversations start for those.
+4. Register the webhook (step 10), make a new NDR on your key (step 9), and within about a minute the log says `Started 1 conversations`.
+
+## 12. Before you commit: keep the data pack and secrets out of git
 
 ```bash
 git check-ignore -v client/ndr_events.jsonl data/raw/ndr_events.jsonl .env .venv/ frontend/node_modules frontend/dist

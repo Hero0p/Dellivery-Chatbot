@@ -1,4 +1,5 @@
-"""FastAPI app: chat, ops and eval routes; serves the built React app."""
+"""FastAPI app: chat, ops, eval and webhook routes; serves the built React app.
+Starts the background jobs (jobs.py) with the app."""
 
 # ==========================================
 # 1. SETUP
@@ -16,7 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from src import conversation, db, safety
+from src import conversation, db, jobs, safety
 
 ROOT = Path(__file__).resolve().parent.parent
 # Built by `npm run build` in frontend/. The Dockerfile copies it to the same place.
@@ -33,8 +34,10 @@ def start_app() -> None:
     missing = [name for name in REQUIRED_SETTINGS if not os.environ.get(name)]
     if missing:
         raise RuntimeError(f"Missing settings: {', '.join(missing)}. Set them in .env or the Railway variables (see .env.example).")
+    jobs.settings()  # a bad REMINDER_AFTER_MINUTES, QUIET_HOURS or MAX_ACTIVE_CONVERSATIONS stops startup here
     db.open_pool()
-    log.info("Started. Eval hooks are %s.", "on" if eval_hooks_enabled() else "off")
+    log.info("Started. Eval hooks are %s. Polling is %s.", "on" if eval_hooks_enabled() else "off",
+             "on" if os.environ.get("TMS_API_KEY") else "off, because TMS_API_KEY is not set")
 
 
 def setup_logging() -> None:
@@ -50,7 +53,9 @@ def setup_logging() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     start_app()
+    jobs.start()
     yield
+    jobs.stop()
     db.close_pool()
 
 
@@ -117,7 +122,19 @@ def eval_message(conversation_id: int, body: EvalMessageBody) -> dict[str, Any]:
 
 
 # ==========================================
-# 4. REACT APP
+# 4. TMS WEBHOOK
+# ==========================================
+@app.post("/api/webhooks/ndr", status_code=202)
+def ndr_webhook() -> dict[str, str]:
+    """The TMS says an NDR was created. We only bring the next poll forward: the webhook drops
+    events, so the feed stays the source of truth. The body is never read, so nothing in it is
+    trusted or logged."""
+    jobs.request_early_poll(conversation.utc_now())
+    return {"status": "accepted"}
+
+
+# ==========================================
+# 5. REACT APP
 # ==========================================
 # Registered last, so every API route above wins over this catch-all.
 @app.get("/{path:path}", include_in_schema=False)

@@ -43,13 +43,20 @@ CREATE TABLE IF NOT EXISTS conversations (
     draft           jsonb NOT NULL DEFAULT '[]',   -- outcomes agreed so far, in write order
     asking          text,                          -- what the bot asked last, e.g. day_slot or pincode
     decision_number integer NOT NULL DEFAULT 1,    -- goes up with every summary shown
-    remind_at       timestamptz,
+    -- Started by the background job, so we wrote first: reminders and quiet hours apply.
+    -- An eval conversation is driven by its caller and gets neither.
+    proactive       boolean NOT NULL DEFAULT false,
+    remind_at       timestamptz,                   -- when to remind, or hand over if already reminded
+    reminded        boolean NOT NULL DEFAULT false, -- the one reminder for this silence was sent
     token           text NOT NULL UNIQUE,          -- the /chat/:token link
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
--- For databases created before Phase 4, which had no asking column.
+-- For databases created before Phase 4 (asking) and Phase 5 (proactive, reminded).
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS asking text;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS proactive boolean NOT NULL DEFAULT false;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS reminded boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS conversations_remind_at ON conversations (remind_at) WHERE remind_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS messages (
     id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

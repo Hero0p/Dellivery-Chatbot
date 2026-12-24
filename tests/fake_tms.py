@@ -28,7 +28,7 @@ UNSERVICEABLE = {"000000", "999999"}
 def new_fake(ndr_count: int = 0, today: date | None = None) -> dict[str, Any]:
     fake: dict[str, Any] = {
         "today": today or datetime.now(IST).date(),
-        "ndrs": [],  # newest first, like a feed
+        "ndrs": [],  # oldest first, like the real feed: a new NDR goes at the end (tms_notes.md)
         "shipments": {},  # awb -> shipment
         "saved_replies": {},  # idempotency key -> (status, body)
         "plan": [],
@@ -43,9 +43,13 @@ def new_fake(ndr_count: int = 0, today: date | None = None) -> dict[str, Any]:
 
 
 def add_ndr(
-    fake: dict[str, Any], reason: str = "CUSTOMER_NOT_REACHABLE", newest: bool = False, language: str | None = None, city: str = "Pune"
+    fake: dict[str, Any],
+    reason: str = "CUSTOMER_NOT_REACHABLE",
+    language: str | None = None,
+    city: str = "Pune",
+    attempted_at: str = "2026-12-22T03:00:00Z",
 ) -> dict[str, Any]:
-    """A new open NDR and its shipment. newest=True puts it on page 1, as a new arrival would."""
+    """A new open NDR and its shipment, at the end of the feed, where the sandbox puts a new one."""
     n = fake["next_id"]
     fake["next_id"] += 1
     awb = f"FAKE{n:06d}"
@@ -56,17 +60,14 @@ def add_ndr(
         "reason_code": reason,
         "courier_remark": "",
         "attempt_no": 1,
-        "attempted_at": "2026-12-22T10:00:00Z",
+        "attempted_at": attempted_at,
         "payment_mode": "COD",
         "cod_amount": 999,
         "customer": {"name": "Test Customer", "phone": f"90000{n:05d}", "preferred_language": language},
         "address": {"line1": "Flat 1, Test Road", "city": city, "pincode": "411001"},
         "items": [{"sku": "SKU1", "name": "Earbuds", "qty": 1}],
     }
-    if newest:
-        fake["ndrs"].insert(0, ndr)
-    else:
-        fake["ndrs"].append(ndr)
+    fake["ndrs"].append(ndr)
     fake["shipments"][awb] = {
         "awb": awb,
         "brand": "boAt",
@@ -77,7 +78,7 @@ def add_ndr(
         "next_attempt": None,
         "opted_out": False,
         "payment_link": None,
-        "timeline": [{"at": "2026-12-22T10:00:00Z", "event": "DELIVERY_FAILED", "detail": reason}],
+        "timeline": [{"at": attempted_at, "event": "DELIVERY_FAILED", "detail": reason}],
     }
     return ndr
 

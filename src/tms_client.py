@@ -109,6 +109,18 @@ def wait_for_turn(api_key: str) -> float:
     return wait
 
 
+def spare_requests(api_key: str) -> int:
+    """How many more requests this key may send now without waiting. The poller asks first, so it
+    leaves room for customer writes, which share the same 30 a minute."""
+    kid = key_id(api_key)
+    with LIMITER_LOCK:
+        now = clock()
+        if BLOCKED_UNTIL.get(kid, 0.0) > now:
+            return 0
+        recent = sum(1 for at in SENT_AT.get(kid, ()) if at > now - WINDOW_SECONDS)
+    return max(0, REQUESTS_PER_MINUTE - recent)
+
+
 def block_key(api_key: str, seconds: float) -> None:
     """After a 429, send nothing more with this key until Retry-After has passed."""
     kid = key_id(api_key)
@@ -222,16 +234,16 @@ def expect_ok(reply: TmsReply, what: str) -> dict[str, Any]:
 # 4. READS
 # ==========================================
 def list_ndrs(api_key: str, status: str = "open") -> list[dict[str, Any]]:
-    """Every NDR with this status, following next_page until it is null.
+    """Every NDR with this status, following next_page until it is null. For a full load
+    (scripts/load_ndrs.py). The background job reads the feed from the newest end instead.
 
-    The feed pages by position, so an NDR that arrives while we page can push another one onto
-    the next page twice. Keeping one row per ndr_id removes those duplicates. One that shifts
-    the other way is picked up by the next poll."""
+    The feed is oldest first and pages by position, and a new NDR goes at the end, so one that
+    arrives while we page is read on the last page. Keeping one row per ndr_id drops any row
+    read twice."""
     ndrs: dict[str, dict[str, Any]] = {}
     page: int | None = 1
     while page is not None:
-        reply = request(api_key, "GET", "/v1/ndr", params={"status": status, "page": page, "per_page": PAGE_SIZE})
-        body = expect_ok(reply, f"GET /v1/ndr page {page}")
+        body = ndr_page(api_key, page, status)
         for ndr in body.get("data", []):
             ndrs.setdefault(ndr["ndr_id"], ndr)
         next_page = body.get("next_page")
@@ -239,6 +251,12 @@ def list_ndrs(api_key: str, status: str = "open") -> list[dict[str, Any]]:
             raise RuntimeError(f"TMS paging went backwards: page {page}, next_page {next_page}")
         page = next_page
     return list(ndrs.values())
+
+
+def ndr_page(api_key: str, page: int, status: str = "open") -> dict[str, Any]:
+    """One page of the feed: {data, page, per_page, total, next_page}."""
+    reply = request(api_key, "GET", "/v1/ndr", params={"status": status, "page": page, "per_page": PAGE_SIZE})
+    return expect_ok(reply, f"GET /v1/ndr page {page}")
 
 
 def get_ndr(api_key: str, awb: str) -> dict[str, Any] | None:
@@ -259,6 +277,11 @@ def get_shipment(api_key: str, awb: str) -> dict[str, Any] | None:
 def check_pincode(api_key: str, pincode: str) -> dict[str, Any]:
     """{pincode, valid, serviceable}. Always 200, even for an unserviceable pincode (Q6)."""
     return expect_ok(request(api_key, "GET", f"/v1/pincodes/{pincode}"), "GET /v1/pincodes")
+
+
+def register_webhook(api_key: str, url: str) -> dict[str, Any]:
+    """Ask the TMS to send ndr.created events to url. It answers 200 {url} (tms_notes.md)."""
+    return expect_ok(request(api_key, "POST", "/v1/webhooks", body={"url": url}), "POST /v1/webhooks")
 
 
 # ==========================================

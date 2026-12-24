@@ -211,8 +211,8 @@ A bare "yes" before any summary has been shown is not a confirmation.
 - The response is lost during a confirmed write: one booking, correct reply
 
 **Done when**
-- [ ] The eval endpoints work on the live URL with a fresh sandbox key
-- [ ] The TMS shows exactly one correct change per conversation
+- [x] The eval endpoints work on the live URL with a fresh sandbox key
+- [x] The TMS shows exactly one correct change per conversation
 
 **Stop and submit-check here.** Everything after this adds points, but this is the core.
 

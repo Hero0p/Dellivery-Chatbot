@@ -9,6 +9,7 @@ import os
 import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
 
 import psycopg
@@ -18,6 +19,9 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 POOL: ConnectionPool | None = None
+CONNINFO = ""  # kept for the background job's own connection, which holds its lock
+JOB_LOCK_ID = 5_017_001  # any fixed number: the advisory lock that lets one process run the jobs
+WAITING_STATES = ("OPENED", "COLLECTING", "CONFIRMING")  # the bot has asked and waits for the customer
 
 # Columns of a write plus what is needed to send it: the tenant (for the key) and the AWB.
 WRITE_SELECT = """
@@ -34,10 +38,11 @@ WRITE_SELECT = """
 # ==========================================
 def open_pool(conninfo: str | None = None) -> None:
     """Open the one pool. The app passes nothing and logs in as ndr_app through DATABASE_URL."""
-    global POOL
+    global POOL, CONNINFO
     conninfo = conninfo or os.environ.get("DATABASE_URL", "")
     if not conninfo:
         raise RuntimeError("Set DATABASE_URL in .env: the ndr_app login for Postgres.")
+    CONNINFO = conninfo
     POOL = ConnectionPool(
         conninfo,
         min_size=1,
@@ -142,13 +147,14 @@ def shipment_id_for(tenant_id: int, ndr_id: str) -> int:
     return row["id"]
 
 
-def start_conversation(shipment_id: int) -> int:
-    """The conversation for this shipment, created with a long random chat token if there is none."""
+def start_conversation(shipment_id: int, proactive: bool = False) -> int:
+    """The conversation for this shipment, created with a long random chat token if there is none.
+    proactive: the background job started it, so reminders and quiet hours apply."""
     with connection() as conn:
         row = conn.execute(
-            "INSERT INTO conversations (shipment_id, token) VALUES (%s, %s)"
+            "INSERT INTO conversations (shipment_id, token, proactive) VALUES (%s, %s, %s)"
             " ON CONFLICT (shipment_id) DO NOTHING RETURNING id",
-            (shipment_id, secrets.token_urlsafe(32)),
+            (shipment_id, secrets.token_urlsafe(32), proactive),
         ).fetchone()
         if row is None:
             row = conn.execute(
@@ -161,7 +167,8 @@ def get_conversation(conversation_id: int) -> dict[str, Any] | None:
     """The conversation with what it needs from its shipment. raw is the NDR as the TMS sent it."""
     with connection() as conn:
         return conn.execute(
-            "SELECT c.id, c.state, c.language, c.draft, c.asking, s.id AS shipment_id, s.tenant_id, s.awb,"
+            "SELECT c.id, c.state, c.language, c.draft, c.asking, c.proactive, c.remind_at, c.reminded,"
+            " s.id AS shipment_id, s.tenant_id, s.awb,"
             " s.reason, s.brand, s.phone, s.language AS language_hint, s.raw"
             " FROM conversations c JOIN shipments s ON s.id = c.shipment_id WHERE c.id = %s",
             (conversation_id,),
@@ -362,3 +369,94 @@ def add_timeline_event(
         "INSERT INTO timeline_events (shipment_id, type, details) VALUES (%s, %s, %s)",
         (shipment_id, event_type, Jsonb(details)),
     )
+
+
+# ==========================================
+# 8. BACKGROUND JOBS
+# ==========================================
+def job_lock_connection() -> psycopg.Connection:
+    """A connection of its own, outside the pool, that holds the jobs lock for as long as it is open.
+    Autocommit, so it never holds a transaction open."""
+    if not CONNINFO:
+        raise RuntimeError("Call db.open_pool() first.")
+    return psycopg.connect(CONNINFO, autocommit=True, row_factory=dict_row)
+
+
+def try_job_lock(conn: psycopg.Connection) -> bool:
+    """True if this process now runs the jobs. Postgres frees the lock when the connection closes,
+    so a stopped or crashed process hands over to the next one."""
+    return conn.execute("SELECT pg_try_advisory_lock(%s) AS locked", (JOB_LOCK_ID,)).fetchone()["locked"]
+
+
+def count_shipments(tenant_id: int) -> int:
+    with connection() as conn:
+        return conn.execute("SELECT count(*) AS n FROM shipments WHERE tenant_id = %s", (tenant_id,)).fetchone()["n"]
+
+
+def active_proactive_count(tenant_id: int) -> int:
+    """Conversations the job started that are still waiting for the customer or writing."""
+    with connection() as conn:
+        return conn.execute(
+            "SELECT count(*) AS n FROM conversations c JOIN shipments s ON s.id = c.shipment_id"
+            " WHERE s.tenant_id = %s AND c.proactive AND c.state = ANY(%s)",
+            (tenant_id, [*WAITING_STATES, "WRITING"]),
+        ).fetchone()["n"]
+
+
+def shipments_to_contact(tenant_id: int, limit: int) -> list[int]:
+    """Shipments with no conversation yet, newest failed attempt first. Left out: customers who
+    opted out, on any of their orders, and deliveries that failed before we first saw this TMS key.
+    Those were already in the feed when we started, so they are the desk's backlog."""
+    if limit <= 0:
+        return []
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT s.id FROM shipments s JOIN tenants t ON t.id = s.tenant_id"
+            " WHERE s.tenant_id = %s"
+            " AND (s.raw->>'attempted_at')::timestamptz >= t.created_at"
+            " AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.shipment_id = s.id)"
+            " AND NOT EXISTS (SELECT 1 FROM opt_outs o WHERE o.tenant_id = s.tenant_id AND o.phone = s.phone)"
+            " ORDER BY (s.raw->>'attempted_at')::timestamptz DESC, s.id DESC LIMIT %s",
+            (tenant_id, limit),
+        ).fetchall()
+    return [row["id"] for row in rows]
+
+
+def set_reminder(conversation_id: int, remind_at: datetime | None) -> None:
+    """Start the wait for a reply after a bot message, or stop it (None). A new wait gets a new reminder."""
+    with connection() as conn:
+        conn.execute(
+            "UPDATE conversations SET remind_at = %s, reminded = false WHERE id = %s", (remind_at, conversation_id)
+        )
+
+
+def mark_reminded(conversation_id: int, handover_at: datetime) -> None:
+    with connection() as conn:
+        conn.execute(
+            "UPDATE conversations SET remind_at = %s, reminded = true WHERE id = %s", (handover_at, conversation_id)
+        )
+
+
+def due_reminders(now: datetime) -> list[int]:
+    """Conversations the job started whose customer has been silent past remind_at."""
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT id FROM conversations WHERE proactive AND remind_at <= %s AND state = ANY(%s) ORDER BY remind_at",
+            (now, list(WAITING_STATES)),
+        ).fetchall()
+    return [row["id"] for row in rows]
+
+
+def conversations_to_resume(min_age_seconds: int) -> list[int]:
+    """Conversations the job started that stopped in WRITING with no write still PENDING: the job
+    has finished their write, or the process stopped before sending it. Ones touched in the last
+    min_age_seconds are left alone, because a chat may still be working on them."""
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT c.id FROM conversations c WHERE c.proactive AND c.state = 'WRITING'"
+            " AND c.updated_at <= now() - make_interval(secs => %s)"
+            " AND NOT EXISTS (SELECT 1 FROM tms_writes w WHERE w.conversation_id = c.id AND w.status = 'PENDING')"
+            " ORDER BY c.id",
+            (min_age_seconds,),
+        ).fetchall()
+    return [row["id"] for row in rows]

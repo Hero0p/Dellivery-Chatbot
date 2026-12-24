@@ -5,6 +5,9 @@ The LLM only helped read the message (extract.py). Everything here is code: what
 write to the TMS, and which template to reply with (replies.py). The draft is the list of outcomes
 agreed so far, such as a new address and a slot. It is shown in one summary and written only after
 a clear yes to that summary.
+
+The background job (jobs.py) calls start_proactive(), remind() and resume_writing(). They take the
+same lock as a customer message, so the job and the chat never work on one conversation at once.
 """
 
 # ==========================================
@@ -13,7 +16,7 @@ a clear yes to that summary.
 import logging
 import os
 import threading
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, TypedDict
 
 from src import db, extract, parsing, replies, tms_client
@@ -86,6 +89,12 @@ def start_for_eval(awb: str, tms_api_key: str, now: datetime | None = None) -> E
     return EvalStart(conversation_id=conversation_id, messages=open_conversation(conversation_id, now), error=None)
 
 
+def start_proactive(shipment_id: int, now: datetime | None = None) -> list[str]:
+    """For the background job: the conversation for a new NDR, and its opening. We write first,
+    so reminders and quiet hours apply to it, unlike an eval conversation."""
+    return open_conversation(db.start_conversation(shipment_id, proactive=True), now)
+
+
 def open_conversation(conversation_id: int, now: datetime | None = None) -> list[str]:
     """Send the opening message once. Asked again, it returns the same opening and sends nothing."""
     now = now or utc_now()
@@ -108,6 +117,7 @@ def open_conversation(conversation_id: int, now: datetime | None = None) -> list
         for text in messages:
             db.save_message(conversation_id, "bot", text)
         db.save_conversation(convo)
+        schedule_reminder(convo, now)
         return messages
 
 
@@ -115,13 +125,9 @@ def opening_messages(convo: dict[str, Any], now: datetime) -> list[str]:
     """The first question for this NDR's reason. The courier's reason and the language field are only
     hints: the customer's replies decide what happens and which language we use."""
     key, asking = OPENINGS.get(convo["reason"], OPENINGS["CUSTOMER_NOT_REACHABLE"])
-    hint = convo["language_hint"] if convo["language_hint"] in replies.LANGUAGES else None
-    if hint:
-        languages = [hint]
-    else:
-        regional = CITY_LANGUAGE.get((convo["raw"].get("address") or {}).get("city", ""))
-        languages = ["en", regional] if regional else ["en"]
-    convo["asking"], convo["language"] = asking, hint
+    languages = opening_languages(convo)
+    convo["asking"] = asking
+    convo["language"] = languages[0] if convo["language_hint"] in replies.LANGUAGES else None
     name = customer_name(convo)
     amount = convo["raw"].get("cod_amount", "")
     return [
@@ -155,17 +161,22 @@ def handle_message(conversation_id: int, text: str, now: datetime | None = None)
             return []
         if db.is_opted_out(convo["tenant_id"], convo["phone"]):
             convo["state"] = "OPTED_OUT"
-            db.save_conversation(convo)
-            return []
+            return send_reply(convo, [], now)
         # 3 to 7: understand, move the state machine, write to the TMS on a confirmed yes.
         parts = respond(convo, text, now)
         # 8. Save and return the reply.
-        db.save_conversation(convo)
-        reply = "\n".join(parts)
-        if not reply:
-            return []
-        db.save_message(conversation_id, "bot", reply)
-        return [reply]
+        return send_reply(convo, parts, now)
+
+
+def send_reply(convo: dict[str, Any], parts: list[str], now: datetime) -> list[str]:
+    """Save the conversation and the bot's reply, as one message, and start the wait for an answer."""
+    db.save_conversation(convo)
+    schedule_reminder(convo, now)
+    reply = "\n".join(parts)
+    if not reply:
+        return []
+    db.save_message(convo["id"], "bot", reply)
+    return [reply]
 
 
 def respond(convo: dict[str, Any], text: str, now: datetime) -> list[str]:
@@ -579,7 +590,59 @@ def done_text(outcome: dict[str, Any], lang: str, now: datetime) -> str:
 
 
 # ==========================================
-# 8. HELPERS
+# 8. REMINDERS AND UNFINISHED WRITES, FOR THE BACKGROUND JOB
+# ==========================================
+def schedule_reminder(convo: dict[str, Any], now: datetime) -> None:
+    """After the bot speaks in a conversation the job started, wait for a reply, then remind once.
+    Writing, done and the exits wait for nothing."""
+    if not convo["proactive"]:
+        return
+    db.set_reminder(convo["id"], now + reminder_wait() if convo["state"] in db.WAITING_STATES else None)
+
+
+def remind(conversation_id: int, now: datetime, may_message: bool) -> list[str]:
+    """The customer has been silent past remind_at: one reminder, and after another wait, hand over
+    to the NDR desk. may_message is False in quiet hours. Then the reminder waits, but a handover
+    does not, because it sends the customer nothing."""
+    with conversation_lock(conversation_id):
+        convo = db.get_conversation(conversation_id)
+        # The customer may have answered since the job looked.
+        if convo is None or convo["remind_at"] is None or convo["remind_at"] > now or convo["state"] not in db.WAITING_STATES:
+            return []
+        if convo["reminded"]:
+            convo["state"], convo["asking"] = "HUMAN", None
+            db.save_conversation(convo)
+            db.set_reminder(conversation_id, None)
+            return []
+        if not may_message:
+            return []
+        languages = [convo["language"]] if convo["language"] else opening_languages(convo)
+        messages = [say("reminder", lang, brand=convo["brand"]) for lang in languages]
+        for text in messages:
+            db.save_message(conversation_id, "bot", text)
+        db.mark_reminded(conversation_id, now + reminder_wait())
+        return messages
+
+
+def resume_writing(conversation_id: int, now: datetime | None = None) -> list[str]:
+    """A conversation the job started stopped in WRITING: its pending write has since been finished
+    by the job, or the process stopped mid-write. Write the rest of what the customer said yes to,
+    with the saved keys, and tell them what the TMS confirmed."""
+    now = now or utc_now()
+    with conversation_lock(conversation_id):
+        convo = db.get_conversation(conversation_id)
+        if convo is None or convo["state"] != "WRITING":
+            return []
+        lang = convo["language"] or opening_languages(convo)[0]
+        return send_reply(convo, write_draft(convo, lang, now, retry=True), now)
+
+
+def reminder_wait() -> timedelta:
+    return timedelta(minutes=float(os.environ.get("REMINDER_AFTER_MINUTES", "60")))
+
+
+# ==========================================
+# 9. HELPERS
 # ==========================================
 def say(key: str, lang: str, **values: str) -> str:
     return replies.render(key, lang, **values)
@@ -587,6 +650,15 @@ def say(key: str, lang: str, **values: str) -> str:
 
 def ops_contact() -> str:
     return os.environ.get("OPS_CONTACT", "")
+
+
+def opening_languages(convo: dict[str, Any]) -> list[str]:
+    """The TMS language hint if it gave one. Otherwise English and the city's likely language."""
+    hint = convo["language_hint"]
+    if hint in replies.LANGUAGES:
+        return [hint]
+    regional = CITY_LANGUAGE.get((convo["raw"].get("address") or {}).get("city", ""))
+    return ["en", regional] if regional else ["en"]
 
 
 def customer_name(convo: dict[str, Any]) -> str | None:

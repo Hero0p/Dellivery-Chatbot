@@ -64,3 +64,5 @@ Each rescue saves ₹150 to ₹200 in freight. The ₹10 covers the LLM only. In
 4. **TMS team.** Should an RTO be final? The sandbox let us re-book after one. We block it.
 5. **Legal.** Does STOP cover every brand for that phone number, or only the one that messaged? We propose every brand.
 6. **Attempts before RTO.** 51% of NDRs are already a second failed attempt. After how many does the courier mark RTO? It decides who we contact first.
+7. **The backlog at go-live.** We message only customers whose delivery fails after we switch on. NDRs already open that day stay with the desk. Should we contact them too, and from how far back?
+8. **After the reminder.** One reminder, then the chat goes to the desk without a message to the customer. Should the customer be told that someone will call?
