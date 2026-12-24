@@ -30,7 +30,7 @@ def test_two_keys_have_separate_limits(clock: dict[str, Any]) -> None:
 
 
 def test_never_more_than_30_requests_in_a_window(fake: dict[str, Any], clock: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    """Loading 2,000 NDRs is 40 pages. No window of WINDOW_SECONDS may hold more than 30."""
+    """Reading 2,000 NDRs is 40 pages. No window of WINDOW_SECONDS may hold more than 30."""
     for _ in range(2000):
         fake_tms.add_ndr(fake)
     sent_at: list[float] = []
@@ -40,7 +40,7 @@ def test_never_more_than_30_requests_in_a_window(fake: dict[str, Any], clock: di
         return fake_tms.handle(fake, request)
 
     monkeypatch.setattr(tms_client, "HTTP", httpx.Client(transport=httpx.MockTransport(timed), base_url="http://fake-tms"))
-    assert len(tms_client.list_ndrs("key-A")) == 2000
+    assert sum(len(tms_client.ndr_page("key-A", page)["data"]) for page in range(1, 41)) == 2000
     assert len(sent_at) == 40
     for i, start in enumerate(sent_at):
         in_window = [t for t in sent_at[i:] if t < start + tms_client.WINDOW_SECONDS]
@@ -87,26 +87,8 @@ def test_other_4xx_is_not_retried(fake: dict[str, Any]) -> None:
 
 
 # ==========================================
-# 4. PAGING AND READS
+# 4. READS
 # ==========================================
-def test_three_pages_all_loaded_no_duplicates(fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    for _ in range(120):
-        fake_tms.add_ndr(fake)
-    added = []
-
-    def new_ndr_arrives(request: httpx.Request) -> httpx.Response:
-        # A new NDR arrives while we read page 2. The sandbox puts it at the end of the feed.
-        if request.url.params.get("page") == "2" and not added:
-            added.append(fake_tms.add_ndr(fake))
-        return fake_tms.handle(fake, request)
-
-    monkeypatch.setattr(tms_client, "HTTP", httpx.Client(transport=httpx.MockTransport(new_ndr_arrives), base_url="http://fake-tms"))
-    ndrs = tms_client.list_ndrs("key-A")
-    ids = [n["ndr_id"] for n in ndrs]
-    assert requests_to(fake, "GET", "/v1/ndr") == 3
-    assert len(ids) == len(set(ids)) == 121 and ids[-1] == added[0]["ndr_id"]
-
-
 def test_get_ndr_fetches_one_awb_without_paging(fake: dict[str, Any]) -> None:
     for _ in range(60):
         fake_tms.add_ndr(fake)

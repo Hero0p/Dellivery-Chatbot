@@ -9,9 +9,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 
-from src import conversation, db, jobs, main, replies, tms_client
+from src import conversation, db, jobs, replies, tms_client
 from tests import fake_tms
 
 NOW = datetime(2026, 12, 22, 4, 30, tzinfo=timezone.utc)  # Tuesday 10:00 IST
@@ -34,7 +33,7 @@ def tms(clean_db: str, fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("REMINDER_AFTER_MINUTES", "60")
     monkeypatch.setenv("QUIET_HOURS", "21:00-08:00")
     monkeypatch.setenv("MAX_ACTIVE_CONVERSATIONS", "20")
-    monkeypatch.setattr(jobs, "WALK", {"page": None, "next_poll_at": None, "early_poll_at": None})
+    monkeypatch.setattr(jobs, "WALK", {"page": None, "next_poll_at": None})
     monkeypatch.setattr(jobs, "TENANTS", {})
     monkeypatch.setattr(tms_client, "PENDING_MIN_AGE_SECONDS", 0)
     # We first saw the app's key at midnight UTC on the test day. Deliveries that failed before
@@ -285,22 +284,8 @@ def test_the_job_finishes_an_eval_write_and_the_next_message_hears_it(tms: dict[
 
 
 # ==========================================
-# 6. THE WEBHOOK AND THE LOCK
+# 6. THE LOCK
 # ==========================================
-def test_the_webhook_brings_the_next_poll_forward(tms: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    fake_tms.add_ndr(tms)
-    jobs.tick(NOW)
-    assert feed_requests(tms) == 1
-    fake_tms.add_ndr(tms)
-    monkeypatch.setattr(conversation, "utc_now", lambda: NOW + 10 / 60 * MINUTE)
-    response = TestClient(main.app).post("/api/webhooks/ndr", json={"event": "ndr.created"})
-    assert response.status_code == 202
-    jobs.tick(NOW + 10 / 60 * MINUTE)  # well before the next minute
-    assert feed_requests(tms) == 2 and len(chats()) == 2
-    # A second call within 15 seconds changes nothing, so the webhook cannot use up the rate limit.
-    assert jobs.request_early_poll(NOW + 20 / 60 * MINUTE) is False
-
-
 def test_only_one_process_runs_the_jobs(clean_db: str) -> None:
     first, second = db.job_lock_connection(), db.job_lock_connection()
     try:

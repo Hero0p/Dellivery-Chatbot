@@ -66,5 +66,5 @@ def test_startup_names_every_missing_setting(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(src.main, "load_dotenv", lambda path: None)  # the real .env must not fill them in
     for name in src.main.REQUIRED_SETTINGS:
         monkeypatch.delenv(name, raising=False)
-    with pytest.raises(RuntimeError, match="DATABASE_URL, KEY_ENCRYPTION_SECRET, TMS_BASE_URL, OPS_CONTACT"):
+    with pytest.raises(RuntimeError, match="DATABASE_URL, KEY_ENCRYPTION_SECRET, TMS_BASE_URL, OPS_CONTACT, OPS_PASSWORD, SESSION_SECRET"):
         src.main.start_app()

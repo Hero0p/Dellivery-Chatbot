@@ -161,6 +161,16 @@ def test_abuse_closes_politely_with_the_ops_contact_and_no_write(tms: dict[str, 
     assert state(chat) == "CLOSED" and posts(tms) == [] and events(tms, awb) == []
 
 
+@pytest.mark.parametrize("first", ["I want to talk to a human", "You people are useless idiots"])
+def test_stop_is_honoured_after_a_handover_or_a_close(tms: dict[str, Any], first: str) -> None:
+    # Bug: a chat with the desk (HUMAN) or closed for abuse returned before the STOP check.
+    chat, awb, _ = open_chat(tms)
+    send(chat, first)
+    assert send(chat, "STOP") == text("opt_out_done", "en")
+    assert state(chat) == "OPTED_OUT" and tms["shipments"][awb]["opted_out"] is True
+    assert send(chat, "Hello?") == ""
+
+
 # ==========================================
 # 3. NO WRITE WITHOUT A YES, ONE BOOKING PER DECISION
 # ==========================================

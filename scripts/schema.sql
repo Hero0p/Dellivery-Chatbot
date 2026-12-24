@@ -48,14 +48,16 @@ CREATE TABLE IF NOT EXISTS conversations (
     proactive       boolean NOT NULL DEFAULT false,
     remind_at       timestamptz,                   -- when to remind, or hand over if already reminded
     reminded        boolean NOT NULL DEFAULT false, -- the one reminder for this silence was sent
+    taken_over_at   timestamptz,                   -- set while a person at the NDR desk has the chat
     token           text NOT NULL UNIQUE,          -- the /chat/:token link
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
--- For databases created before Phase 4 (asking) and Phase 5 (proactive, reminded).
+-- For databases created before Phase 4 (asking), Phase 5 (proactive, reminded) and Phase 6 (taken_over_at).
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS asking text;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS proactive boolean NOT NULL DEFAULT false;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS reminded boolean NOT NULL DEFAULT false;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS taken_over_at timestamptz;
 CREATE INDEX IF NOT EXISTS conversations_remind_at ON conversations (remind_at) WHERE remind_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS messages (

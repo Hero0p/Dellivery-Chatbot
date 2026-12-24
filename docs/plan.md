@@ -19,7 +19,7 @@ The day numbers follow the 5-day placement in the brief. If your deadline differ
 | 10 | Bonus voice call | Bonus | If time remains |
 
 ```
-TMS --poll/webhook--> jobs.py --> conversation.py --> tms_client.py --> TMS
+TMS --poll--> jobs.py --> conversation.py --> tms_client.py --> TMS
                                     ^        |
         React chat, eval API -------+        +--> Postgres --> React ops console
 ```
@@ -101,7 +101,7 @@ TMS --poll/webhook--> jobs.py --> conversation.py --> tms_client.py --> TMS
 Scope opt-outs by tenant because every sandbox key gets its own copy of the same events. The phone numbers may repeat, and one test's STOP must not silence another test.
 
 **Client functions (`src/tms_client.py`)**
-`list_ndrs`, `get_ndr`, `get_shipment`, `check_pincode`, `schedule_reattempt`, `update_address`, `switch_to_prepaid`, `mark_rto`, `opt_out`
+`ndr_page`, `get_ndr`, `get_shipment`, `check_pincode`, `schedule_reattempt`, `update_address`, `switch_to_prepaid`, `mark_rto`, `opt_out`
 
 **Safe write sequence**
 1. Insert into `tms_writes` with status `PENDING` and its idempotency key. Commit.
@@ -226,7 +226,7 @@ One loop in `src/jobs.py`, started with the app:
 1. **Poll** open NDRs, insert new ones and start conversations. Skip opted-out customers.
 2. **Reminder:** one after the wait time, then `HUMAN`. Make the wait a setting so the demo can use 1 minute.
 3. **Retry** `PENDING` writes with their saved key.
-4. **Webhook:** `POST /api/webhooks/ndr` only triggers an early poll.
+4. ~~**Webhook:** `POST /api/webhooks/ndr` only triggers an early poll.~~ Cut (see the cut list): polling every minute already covers it.
 
 - Take a Postgres advisory lock so only one loop runs, even while two versions overlap during a deploy.
 - Give customer writes priority over polling, since both share the 30 per minute.

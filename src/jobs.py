@@ -27,7 +27,6 @@ log = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 TICK_SECONDS = 5  # how often the loop looks for work
 POLL_EVERY_SECONDS = 60  # a poll that finds nothing new costs 2 requests
-EARLY_POLL_GAP_SECONDS = 15  # the webhook can bring a poll forward at most this often
 POLL_RESERVE = 10  # requests a minute the poller leaves for customer writes on the same key
 LOCK_RETRY_SECONDS = 30
 
@@ -36,7 +35,7 @@ WAKE = threading.Event()
 THREAD: threading.Thread | None = None
 # Where the walk through the feed has got to. In memory: after a restart, the next walk starts
 # again from the newest end, and the shipment count tells it how far back to go (see poll()).
-WALK: dict[str, Any] = {"page": None, "next_poll_at": None, "early_poll_at": None}
+WALK: dict[str, Any] = {"page": None, "next_poll_at": None}
 TENANTS: dict[str, int] = {}  # key id -> tenant id, for the app's own TMS key
 
 
@@ -193,18 +192,6 @@ def poll(api_key: str, now: datetime) -> int:
     if new:
         log.info("Poll: %d new NDRs", new)
     return new
-
-
-def request_early_poll(now: datetime) -> bool:
-    """For the TMS webhook: poll now, not at the next minute. At most one early poll every
-    EARLY_POLL_GAP_SECONDS, so calls to the webhook cannot use up our rate limit."""
-    last = WALK["early_poll_at"]
-    if last is not None and now - last < timedelta(seconds=EARLY_POLL_GAP_SECONDS):
-        return False
-    WALK["early_poll_at"] = now
-    WALK["next_poll_at"] = now
-    WAKE.set()
-    return True
 
 
 def own_tenant(api_key: str) -> int:

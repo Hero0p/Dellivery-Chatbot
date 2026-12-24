@@ -73,14 +73,14 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
 
 - **Sandbox tenant:** `POST /v1/sandbox/tenants {"name"}` returns `201 {tenant_id, api_key, ndr_events: 2000}`. It needs no key: a call without `Authorization` worked (2026-12-24). Each tenant has its own AWB and NDR id prefix. The seeded NDRs have `attempted_at` spread over the 5 days before the key was made, the newest about a minute before (2026-12-24). So in the sandbox about 170 seeded NDRs are always less than a day old.
 - **Webhook:** `POST /v1/webhooks {"url"}` returns `200 {url}`. It accepted a plain `http://` URL without checking it (2026-12-24). The TMS docs page says it sends `ndr.created` events. We have not seen one arrive yet.
-- **Sandbox NDR:** `POST /v1/sandbox/ndr {"reason_code", "language", "customer_name"}` returns `201` with a full NDR. It reuses a seeded customer's phone and address, and only the name is ours. So in tests, phone numbers repeat across shipments.
+- **Sandbox NDR:** `POST /v1/sandbox/ndr {"reason_code", "language", "customer_name"}` returns `201` with a full NDR. It reuses a seeded customer's phone and address, and only the name is ours. So in tests, phone numbers repeat across shipments. In fact every NDR we created this way had the same phone number, that of one seeded customer: 17 of them, on five keys (2026-12-24). Because our opt-outs go by tenant and phone, a STOP on one of them opts out every other created NDR on that key. The seeded feed has 2,000 different numbers.
 
 ## Reliability
 
 - 3 of 57 attempts returned `500 INTERNAL` "Upstream timeout", about 5%. All were GETs, and a retry worked within two tries.
 - One lookup of an unknown AWB returned `500` twice, then `404`. A 5xx is not the real answer, so we retry before reading it.
 - No `429` at 28 requests a minute. Normal responses carry no rate-limit headers.
-- **Loading the whole feed** (`python -m scripts.load_ndrs`, 2026-12-23): 2,009 open and 7 closed NDRs, or the 2,000 seeded events plus 16 the enquiry made. 42 requests took 65 seconds. 5 of about 90 requests in two runs returned `500`, and each worked on the next try.
+- **Loading the whole feed** (a one-off load, 2026-12-23): 2,009 open and 7 closed NDRs, or the 2,000 seeded events plus 16 the enquiry made. 42 requests took 65 seconds. 5 of about 90 requests in two runs returned `500`, and each worked on the next try.
 - **The background job's first walk** (2026-12-24, fresh key): all 2,000 seeded NDRs in about 2.5 minutes, in bursts of about 20 requests, because the poller leaves 10 a minute for customer writes. After that a poll with nothing new costs 2 requests. A sandbox NDR created while the app ran became a conversation 41 seconds later.
 - **`429` seen:** `Retry-After: 22`, a number of seconds. It came when a second run started within a minute of the first. The limit is counted per key on the TMS side, across processes, while our limiter only knows its own process. So run one process per key (CLAUDE.md: one worker), and obey `Retry-After`, which the client does.
 - **Eval smoke run** (`scripts/eval_smoke.py`, 2026-12-24): 7 conversations through the app, about 35 TMS requests on one fresh key, 15 seconds apart per case. 3 returned `500` and worked on the next try. No `429`.
@@ -91,5 +91,5 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
 - **Key scope.** Is an idempotency key unique per AWB or per tenant? Not tested.
 - **Other writes after opt-out.** Only a re-attempt was tested. Address, prepaid and RTO after opt-out are unknown.
 - **A write that fails with a 5xx or times out.** Not seen yet, so we do not know whether it can still apply. Our code assumes it might (CLAUDE.md: a timeout on a write means "unknown").
-- **Webhook delivery.** Registering works, but no event has been seen arriving, so its body and how often it drops events are unknown. Our endpoint only brings the next poll forward and never reads the body.
+- **Webhook delivery.** Registering works, but no event has been seen arriving, so its body and how often it drops events are unknown. We do not use it: the job polls every minute.
 - **Closing during a poll.** When an NDR closes, it leaves the open feed, so the rows after it presumably move back a page. Not seen directly. The job's walk from the last page back would still read them.

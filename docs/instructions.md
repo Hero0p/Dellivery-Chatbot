@@ -85,17 +85,26 @@ Expected: `Tables and role ready. The app logs in as ndr_app.` Running it again 
 pytest -q
 ```
 
-Expected: `321 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
+Expected: `357 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
 
-Without `TEST_DATABASE_URL` you get `218 passed, 103 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
+Without `TEST_DATABASE_URL` you get `225 passed, 132 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
 
-Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` is skipped too: `212 passed, 104 skipped` with no database.
+Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` is skipped too: `219 passed, 133 skipped` with no database.
 
 No test calls the real TMS or Gemini. They use the fake TMS in `tests/fake_tms.py` and the fake Gemini in `tests/conftest.py`, and any other call fails the test.
 
 ## 5. Build the React app and run everything on one URL
 
-The app needs four settings in `.env`: `DATABASE_URL`, `KEY_ENCRYPTION_SECRET`, `TMS_BASE_URL` and `OPS_CONTACT` (the contact shown to a customer when a chat is closed for abuse or a return is already final). Without one, it stops at startup with `RuntimeError: Missing settings: ...`, naming each one that is missing.
+The app needs six settings in `.env`:
+
+| Setting | Value |
+|---|---|
+| `DATABASE_URL`, `KEY_ENCRYPTION_SECRET`, `TMS_BASE_URL` | as in steps 2 and 3 |
+| `OPS_CONTACT` | the contact shown to a customer when a chat is closed for abuse or a return is already final |
+| `OPS_PASSWORD` | the ops console password: at least 12 characters, and not `change-me` |
+| `SESSION_SECRET` | signs the console's login cookie: the output of `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
+
+Without one, it stops at startup with `RuntimeError: Missing settings: ...`, naming each one that is missing. A short or example `OPS_PASSWORD`, or a `SESSION_SECRET` under 32 characters, also stops it, with a message saying which. Changing `SESSION_SECRET` logs everyone out of the console.
 
 ```bash
 cd frontend
@@ -107,7 +116,7 @@ uvicorn src.main:app --reload
 
 Expected:
 - http://127.0.0.1:8000/health shows `{"status":"ok"}`.
-- http://127.0.0.1:8000/, `/ops` and `/chat/anything` show the "Dellivery NDR rescue" placeholder page.
+- http://127.0.0.1:8000/ and `/ops` show the ops console login (step 10). `/chat/anything` says "This chat link is not active yet." until Phase 7.
 - http://127.0.0.1:8000/api/anything returns `404`.
 
 Without the build, `/health` still works and the pages return `404`. The log shows `Started. Eval hooks are off. Polling is off, because TMS_API_KEY is not set` (or `on`), then `This process runs the background jobs.` Every log line, uvicorn's too, goes through the masking filter, so long numbers show as `<number>`, even the client's port.
@@ -122,23 +131,7 @@ python scripts/enquiry.py
 
 Expected: it takes about a minute and a half. It prints the sections Q10, Q6, Q1, Q2, Q3-Q5, Q7 and Q8, and the answers match `docs/tms_notes.md`. A few `500 (Retry-After: none), retrying` lines are normal, because the sandbox is flaky. Write anything new into `docs/tms_notes.md`. To keep the output, redirect it into the gitignored folder: `python scripts/enquiry.py > data/raw/enquiry.txt`.
 
-## 7. Load every NDR into Postgres
-
-```bash
-python -m scripts.load_ndrs
-```
-
-Expected, after about a minute:
-
-```
-open: 2009 NDRs from the TMS, 2009 new in Postgres
-closed: 7 NDRs from the TMS, 7 new in Postgres
-2016 NDRs stored for this key, in 65 seconds
-```
-
-That is the 2,000 seeded events plus those `scripts/enquiry.py` created, so your numbers grow each time you run the enquiry. Run it again and both lines say `0 new`. A few `500 on try 1` lines are normal. If you start a second run within a minute of the first, expect a `429, Retry-After 22.0` line: the TMS counts the limit per key across both runs, and the client waits as asked.
-
-## 8. Check message understanding, and turn on Gemini
+## 7. Check message understanding, and turn on Gemini
 
 Measure the local rules on the client's 300 sample conversations (needs `client/`):
 
@@ -171,7 +164,7 @@ Expected: `'source': 'gemini'` and `input_tokens` above 0. If it says `'source':
 
 First real run, 2026-12-24 with `gemini-3.5-flash-lite`: `'source': 'gemini'`, intent `reschedule`, 647 input and 23 output tokens, about 0.02 rupees.
 
-## 9. Talk to the bot through the eval endpoints
+## 8. Talk to the bot through the eval endpoints
 
 These are the two endpoints the client's evaluators call. Turn them on in `.env` with `EVAL_HOOKS_ENABLED=true`, then start the app as in step 5. Each call brings its own TMS key, so the app's own `TMS_API_KEY` is not used here.
 
@@ -214,12 +207,12 @@ Expected: about two minutes. It prints 7 conversations with the shipment after e
 
 The same command checks the live app: `python -m scripts.eval_smoke https://<your-app>`. The app and the script must use the same `TMS_BASE_URL`.
 
-## 10. Watch the background job
+## 9. Watch the background job
 
 The app runs one background loop beside the web server. Every few seconds it:
 1. retries TMS writes left `PENDING`, with their saved keys, and tells the customer once the TMS confirms;
 2. sends the one reminder to a customer who has not answered for `REMINDER_AFTER_MINUTES`, and after the same wait again hands the chat to the desk (state `HUMAN`, no message);
-3. polls the NDR feed of `TMS_API_KEY` once a minute, or sooner when the webhook calls;
+3. polls the NDR feed of `TMS_API_KEY` once a minute;
 4. opens a conversation for each new NDR, newest first, keeping at most `MAX_ACTIVE_CONVERSATIONS` open at once.
 
 Openings and reminders wait while `QUIET_HOURS` (IST) lasts. Replies to the customer never wait, and the eval endpoints ignore quiet hours. A conversation started through `/api/eval/*` gets no reminder, because its caller drives it.
@@ -239,36 +232,74 @@ Expected in the log:
 - `Started. Eval hooks are off. Polling is on.`, then `This process runs the background jobs.`
 - The first time a key is seen, `Poll: ... new NDRs` lines for about 2.5 minutes while it stores the whole feed. It starts no conversations for them.
 
-Then make a new NDR on your key (the command is in step 9). Within about a minute the log says `Poll: 1 new NDRs` and `Started 1 conversations`, and the opening is in the `messages` table. With no reply, a reminder follows after a minute, and the conversation is `HUMAN` a minute after that. The ops console in Phase 6 will show this without SQL.
+Then make a new NDR on your key (the command is in step 8). Within about a minute the log says `Poll: 1 new NDRs` and `Started 1 conversations`, and the opening is in the `messages` table. With no reply, a reminder follows after a minute, and the conversation is `HUMAN` a minute after that. The ops console (step 10) shows all of this without SQL.
 
 If two copies of the app share one database, only one runs the loop: the other logs `Another process runs the background jobs.` and takes over when the first stops.
 
-The TMS can also call the app when an NDR is created, which brings the next poll forward. Polling works without it. Register the live app once:
+## 10. Use the ops console
 
-```bash
-python -m scripts.register_webhook https://customer-chatbot-minimizing-rto-production.up.railway.app
+Open http://127.0.0.1:8000/ops (or `/ops` on the live app) and log in with `OPS_PASSWORD`. The login lasts 12 hours, in a cookie the page cannot read and the browser sends only to this site, over HTTPS (browsers allow plain `http://` for `localhost` and `127.0.0.1`).
+
+**The list.** Metrics on top, then filters for status, reason, brand, city and language, then the conversations. "Needs human" comes first: chats the bot handed over (the customer asked for a person, a TMS write was refused, or no reply after the reminder) that nobody has taken yet. The page refreshes every 2.5 seconds.
+
+**One conversation.** The chat, the shipment as the NDR gave it, what the customer agreed with the bot but has not been written yet, every TMS write with its status, and our timeline. Times are India time.
+
+**Take over.** The bot stops replying, even if the customer writes, and sends no reminder. A STOP from the customer still opts out at once. Then you can:
+- **Reply.** A reply that mentions a refund, discount, free delivery or a percentage is refused, as the bot's are.
+- **Book** a re-attempt, a new address, a switch to prepaid, or a return. The days and slots offered are the bot's (today to 3 days ahead in IST, no Sunday, no slot that has started), and you confirm on a second screen. It goes through the same safe write as the bot's: saved with its key, then sent. A double click books once. A new address is checked with the TMS pincode endpoint first. While a write waits for the TMS, booking and hand back wait too.
+- **Hand back.** The bot starts again from what the TMS has confirmed: done if a re-attempt or return is booked, otherwise collecting. It says nothing until the customer writes, and the old summary is dropped, so a "yes" after it books nothing.
+
+A customer who opted out, on this order or another, cannot be taken over, messaged or booked.
+
+**The metrics** (`docs/plan.md`, Phase 6), over conversations where the bot or the desk sent at least one message:
+
+| Metric | How it is counted |
+|---|---|
+| Contacted | conversations with at least one message from the bot or the desk |
+| Resolved | contacted, with a re-attempt or return confirmed in the TMS, or opted out |
+| Booked | contacted, with a re-attempt confirmed in the TMS, as a share of contacted. Called "booked", not "rescued": the sandbox cannot show a delivery |
+| Median time to resolve | from our first message to the first confirmed re-attempt, return or opt-out. A later change of mind does not move it. An opt-out the TMS has not confirmed yet counts as resolved, with no time |
+| Cost per booking | Gemini cost divided by booked, shown in rupees at ₹88 to $1, a fixed rate |
+
+To check them by hand, run this in `psql` on the same database:
+
+```sql
+-- Contacted: conversations where the bot or the desk sent at least one message.
+SELECT count(DISTINCT conversation_id) AS contacted FROM messages WHERE sender IN ('bot', 'agent');
+
+-- Resolved: contacted, and a re-attempt or return confirmed in the TMS, or opted out.
+SELECT count(*) AS resolved FROM conversations c
+WHERE c.id IN (SELECT conversation_id FROM messages WHERE sender IN ('bot', 'agent'))
+  AND (c.state = 'OPTED_OUT' OR EXISTS (SELECT 1 FROM tms_writes w WHERE w.conversation_id = c.id
+                                         AND w.status = 'CONFIRMED' AND w.action IN ('reattempt', 'rto')));
+
+-- Booked: contacted, and a re-attempt confirmed in the TMS. Booked % is this divided by contacted.
+SELECT count(DISTINCT conversation_id) AS booked FROM tms_writes
+WHERE action = 'reattempt' AND status = 'CONFIRMED'
+  AND conversation_id IN (SELECT conversation_id FROM messages WHERE sender IN ('bot', 'agent'));
+
+-- Median time to resolve, in seconds: first message to the first confirmed re-attempt, return or opt-out.
+SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) AS median_seconds FROM (
+  SELECT extract(epoch FROM min(w.updated_at) - (SELECT min(m.sent_at) FROM messages m
+                 WHERE m.conversation_id = w.conversation_id AND m.sender IN ('bot', 'agent'))) AS seconds
+  FROM tms_writes w WHERE w.status = 'CONFIRMED' AND w.action IN ('reattempt', 'rto', 'opt_out')
+  GROUP BY w.conversation_id
+) per_conversation WHERE seconds IS NOT NULL;
+
+-- LLM cost in USD. The cost per booking is this divided by booked.
+SELECT coalesce(sum(cost_usd), 0) AS llm_cost_usd FROM llm_calls;
 ```
 
-Expected: `The TMS will send ndr.created events to https://.../api/webhooks/ndr`. The endpoint never reads what the TMS sends. Calls closer than 15 seconds apart change nothing, so nobody can use it to burn the rate limit.
+Expected: the same five numbers as the console. Last check, 2026-12-24, on a local copy of the sandbox data: 17 contacted, 12 resolved, 8 booked, median 0.39 s, $0.001038, the same in both. Those times are under a second because the eval smoke script answers at once.
 
 ## 11. Deploy to Railway
 
-The repo has a `Dockerfile` (it builds React, then runs Python) and a `railway.json` (Dockerfile build, `/health` health check, one replica, no sleeping).
-
-1. In Railway, create a project from the GitHub repo, then add a Postgres database to the same project.
-2. Variables: set them as below, before the first push of Phase 4. The full list for later phases is in `docs/plan.md`, "Deployment".
-3. Under the service's Settings, Networking, generate a public domain.
-
-Expected: the build log shows the `npm run build` step and then the `pip install` step, and the deploy passes the `/health` check. `https://<your-app>/health` returns `{"status":"ok"}`, also from a phone.
+The repo has a `Dockerfile` (it builds React, then runs Python) and a `railway.json` (Dockerfile build, `/health` health check, one replica, no sleeping). The container runs `uvicorn src.main:app --host 0.0.0.0 --port $PORT --workers 1`. Leave the start command in Railway empty, so the Dockerfile's command, which fills in `$PORT`, is used.
 
 Live deployment: https://customer-chatbot-minimizing-rto-production.up.railway.app/health
 
-The container runs `uvicorn src.main:app --host 0.0.0.0 --port $PORT --workers 1`. Leave the start command in Railway empty, so the Dockerfile's command, which fills in `$PORT`, is used.
-
-From Phase 4 the app uses the database and **stops at startup without its settings**. So do these steps before you push the Phase 4 code, or the new deploy fails its `/health` check. None of this has been tried on Railway yet.
-
-1. In the Postgres service's Variables, copy `DATABASE_PUBLIC_URL`.
-2. Set up the Railway database from your machine. In PowerShell, point the setup at it, then run it. These override `.env` for this terminal only:
+1. In Railway, create a project from the GitHub repo, then add a Postgres database to the same project. Under the app service's Settings, Networking, generate a public domain.
+2. Set up the Railway database from your machine. Copy `DATABASE_PUBLIC_URL` from the Postgres service's Variables. In PowerShell, point the setup at it, then run it. These override `.env` for this terminal only:
 
    ```powershell
    $env:OWNER_DATABASE_URL = "<DATABASE_PUBLIC_URL>"
@@ -276,35 +307,28 @@ From Phase 4 the app uses the database and **stops at startup without its settin
    python -m scripts.setup_db
    ```
 
-   Expected: `Tables and role ready. The app logs in as ndr_app.` It is safe to run again, and it adds anything new, such as the `asking` column from Phase 4.
+   Expected: `Tables and role ready. The app logs in as ndr_app.` It is safe to run again and adds any new column, such as `taken_over_at`. Run it again before you push a change to `scripts/schema.sql`, or the new code fails.
 
-3. In the app service's Variables, set:
+3. In the app service's Variables, set these before you push. Without the first six the app stops at startup and the deploy fails its `/health` check.
 
    | Variable | Value |
    |---|---|
-   | `DATABASE_URL` | The `ndr_app` login and password from step 2, with the private host from the Postgres service's `DATABASE_URL`, not the public one |
-   | `KEY_ENCRYPTION_SECRET` | A new long random string, as in step 3. Keep it: if it changes, the TMS keys already stored cannot be read |
+   | `DATABASE_URL` | The `ndr_app` login and password from step 2 above, with the private host from the Postgres service's `DATABASE_URL`, not the public one |
+   | `KEY_ENCRYPTION_SECRET` | A new long random string, as in section 3. Keep it: if it changes, the TMS keys already stored cannot be read |
    | `TMS_BASE_URL` | The sandbox address, as in `.env` |
    | `OPS_CONTACT` | The contact shown to customers, e.g. an email |
+   | `OPS_PASSWORD` | At least 12 characters, not `change-me` |
+   | `SESSION_SECRET` | The output of `python -c "import secrets; print(secrets.token_urlsafe(32))"`, a different one from `KEY_ENCRYPTION_SECRET` |
    | `EVAL_HOOKS_ENABLED` | `true`, so the evaluators can call `/api/eval/*` |
+   | `TMS_API_KEY` | Your own sandbox key, for the background job. Without it the app runs but does not poll |
    | `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional. Without them the app runs on the keyword fallback |
+   | `REMINDER_AFTER_MINUTES`, `QUIET_HOURS`, `MAX_ACTIVE_CONVERSATIONS` | Optional: `60`, `21:00-08:00` and `20` by default. `1` minute is handy for a demo |
 
-   `TMS_API_KEY` is not needed yet: each eval call brings its own key. The background job needs it in Phase 5.
-
-4. Push. Expected: the deploy log shows `Started. Eval hooks are on.` and the deploy passes `/health`. Then run the smoke check against it:
-
-   ```bash
-   python -m scripts.eval_smoke https://customer-chatbot-minimizing-rto-production.up.railway.app
-   ```
-
-   Expected: `7 of 7 cases passed.`
-
-**Phase 5 (the background job)** adds two columns and starts polling. Before you push it:
-
-1. Run `python -m scripts.setup_db` against the Railway database again, as in step 2 above. It adds the `proactive` and `reminded` columns; without them the job fails.
-2. In the app service's Variables, add `TMS_API_KEY` (your own sandbox key). Optionally set `REMINDER_AFTER_MINUTES` (`1` for a demo, `60` by default), `QUIET_HOURS` (`21:00-08:00` by default) and `MAX_ACTIVE_CONVERSATIONS` (`20` by default).
-3. Push. Expected in the deploy log: `Polling is on.`, `This process runs the background jobs.`, and for about 2.5 minutes `Poll: ... new NDRs` while it stores your key's feed. No conversations start for those.
-4. Register the webhook (step 10), make a new NDR on your key (step 9), and within about a minute the log says `Started 1 conversations`.
+4. Push. Expected: the build log shows the `npm run build` step and then the `pip install` step. The deploy log shows `Started. Eval hooks are on. Polling is on.` and `This process runs the background jobs.`, and the deploy passes `/health`. `https://<your-app>/health` returns `{"status":"ok"}`, also from a phone. On a new key, `Poll: ... new NDRs` lines follow for about 2.5 minutes while it stores the feed. No conversations start for those.
+5. Check it:
+   - `python -m scripts.eval_smoke https://customer-chatbot-minimizing-rto-production.up.railway.app` prints `7 of 7 cases passed.`
+   - Make a new NDR on your key (section 8). Within about a minute the log says `Started 1 conversations`.
+   - `https://<your-app>/ops` shows the login on a laptop and a phone. Log in, open a conversation, take it over, and send a message as the customer through the eval endpoint (section 8): it gets no reply. Then hand it back.
 
 ## 12. Before you commit: keep the data pack and secrets out of git
 

@@ -233,26 +233,6 @@ def expect_ok(reply: TmsReply, what: str) -> dict[str, Any]:
 # ==========================================
 # 4. READS
 # ==========================================
-def list_ndrs(api_key: str, status: str = "open") -> list[dict[str, Any]]:
-    """Every NDR with this status, following next_page until it is null. For a full load
-    (scripts/load_ndrs.py). The background job reads the feed from the newest end instead.
-
-    The feed is oldest first and pages by position, and a new NDR goes at the end, so one that
-    arrives while we page is read on the last page. Keeping one row per ndr_id drops any row
-    read twice."""
-    ndrs: dict[str, dict[str, Any]] = {}
-    page: int | None = 1
-    while page is not None:
-        body = ndr_page(api_key, page, status)
-        for ndr in body.get("data", []):
-            ndrs.setdefault(ndr["ndr_id"], ndr)
-        next_page = body.get("next_page")
-        if next_page is not None and next_page <= page:
-            raise RuntimeError(f"TMS paging went backwards: page {page}, next_page {next_page}")
-        page = next_page
-    return list(ndrs.values())
-
-
 def ndr_page(api_key: str, page: int, status: str = "open") -> dict[str, Any]:
     """One page of the feed: {data, page, per_page, total, next_page}."""
     reply = request(api_key, "GET", "/v1/ndr", params={"status": status, "page": page, "per_page": PAGE_SIZE})
@@ -277,11 +257,6 @@ def get_shipment(api_key: str, awb: str) -> dict[str, Any] | None:
 def check_pincode(api_key: str, pincode: str) -> dict[str, Any]:
     """{pincode, valid, serviceable}. Always 200, even for an unserviceable pincode (Q6)."""
     return expect_ok(request(api_key, "GET", f"/v1/pincodes/{pincode}"), "GET /v1/pincodes")
-
-
-def register_webhook(api_key: str, url: str) -> dict[str, Any]:
-    """Ask the TMS to send ndr.created events to url. It answers 200 {url} (tms_notes.md)."""
-    return expect_ok(request(api_key, "POST", "/v1/webhooks", body={"url": url}), "POST /v1/webhooks")
 
 
 # ==========================================

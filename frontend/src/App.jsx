@@ -1,14 +1,17 @@
-// Placeholder until the ops console (Phase 6) and customer chat (Phase 7) exist.
-// It proves the React build is served by FastAPI on the same URL.
+// One app, two parts: the ops console (/ops) and, from Phase 7, the customer chat (/chat/:token).
+import OpsConsole from "./ops/OpsConsole.jsx";
+import { useLocation } from "./router.js";
+
 export default function App() {
+  const { path, search } = useLocation();
+  if (path.startsWith("/chat/")) return <ChatNotReady />;
+  return <OpsConsole path={path} search={search} />;
+}
+
+function ChatNotReady() {
   return (
-    <main className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
-      <div className="max-w-md text-center">
-        <h1 className="text-2xl font-semibold text-slate-900">Dellivery NDR rescue</h1>
-        <p className="mt-2 text-slate-600">
-          The service is running. The ops console and customer chat are on the way.
-        </p>
-      </div>
+    <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+      <p className="max-w-sm text-center text-slate-600">This chat link is not active yet.</p>
     </main>
   );
 }

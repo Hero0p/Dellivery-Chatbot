@@ -168,7 +168,7 @@ def get_conversation(conversation_id: int) -> dict[str, Any] | None:
     with connection() as conn:
         return conn.execute(
             "SELECT c.id, c.state, c.language, c.draft, c.asking, c.proactive, c.remind_at, c.reminded,"
-            " s.id AS shipment_id, s.tenant_id, s.awb,"
+            " c.taken_over_at, s.id AS shipment_id, s.tenant_id, s.awb,"
             " s.reason, s.brand, s.phone, s.language AS language_hint, s.raw"
             " FROM conversations c JOIN shipments s ON s.id = c.shipment_id WHERE c.id = %s",
             (conversation_id,),
@@ -371,6 +371,12 @@ def add_timeline_event(
     )
 
 
+def save_timeline_event(shipment_id: int, event_type: str, details: dict[str, Any]) -> None:
+    """An event that records no other change, such as a booking made by the NDR desk."""
+    with connection() as conn:
+        add_timeline_event(conn, shipment_id, event_type, details)
+
+
 # ==========================================
 # 8. BACKGROUND JOBS
 # ==========================================
@@ -460,3 +466,165 @@ def conversations_to_resume(min_age_seconds: int) -> list[int]:
             (min_age_seconds,),
         ).fetchall()
     return [row["id"] for row in rows]
+
+
+# ==========================================
+# 9. OPS CONSOLE
+# ==========================================
+# Opt-outs are by tenant and phone, so a STOP on another order counts here too, even before
+# this conversation's own state shows it.
+OPTED_OUT_SQL = "EXISTS (SELECT 1 FROM opt_outs o WHERE o.tenant_id = s.tenant_id AND o.phone = s.phone)"
+# Handed over to the desk, nobody there has taken the chat yet, and the customer may still be contacted.
+NEEDS_HUMAN_SQL = f"(c.state = 'HUMAN' AND c.taken_over_at IS NULL AND NOT {OPTED_OUT_SQL})"
+CONSOLE_ROW = f"""
+    SELECT c.id, c.state, c.proactive, c.taken_over_at, s.awb, s.brand, s.reason,
+           s.raw->'address'->>'city' AS city, coalesce(c.language, s.language) AS language,
+           {OPTED_OUT_SQL} AS opted_out, {NEEDS_HUMAN_SQL} AS needs_human,
+           left(last.text, 140) AS last_text, last.sender AS last_sender,
+           greatest(c.updated_at, last.sent_at) AS last_activity
+    FROM conversations c
+    JOIN shipments s ON s.id = c.shipment_id
+    LEFT JOIN LATERAL (
+        SELECT m.text, m.sender, m.sent_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1
+    ) last ON true
+"""
+# The list's filters: the name in the request, and the SQL it compares. Only these fixed strings
+# reach the SQL; every value is a bound parameter.
+CONSOLE_FILTERS = {
+    "reason": "s.reason",
+    "brand": "s.brand",
+    "city": "s.raw->'address'->>'city'",
+    "language": "coalesce(c.language, s.language)",
+}
+
+
+def console_list(filters: dict[str, str | None], limit: int = 200) -> dict[str, Any]:
+    """Conversations for the list, "needs human" first, then the most recent activity."""
+    where = ["true"]
+    params: list[Any] = []
+    status = filters.get("status")
+    if status == "needs_human":
+        where.append(NEEDS_HUMAN_SQL)
+    elif status == "taken_over":
+        where.append("c.state = 'HUMAN' AND c.taken_over_at IS NOT NULL")
+    elif status == "OPTED_OUT":
+        where.append(f"(c.state = 'OPTED_OUT' OR {OPTED_OUT_SQL})")
+    elif status:
+        where.append("c.state = %s")
+        params.append(status)
+    for name, column in CONSOLE_FILTERS.items():
+        if filters.get(name):
+            where.append(f"{column} = %s")
+            params.append(filters[name])
+    condition = " AND ".join(where)
+    with connection() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM ({CONSOLE_ROW} WHERE {condition}) listed"
+            " ORDER BY needs_human DESC, last_activity DESC, id DESC LIMIT %s",
+            (*params, limit),
+        ).fetchall()
+        total = conn.execute(
+            f"SELECT count(*) AS n FROM conversations c JOIN shipments s ON s.id = c.shipment_id WHERE {condition}",
+            params,
+        ).fetchone()["n"]
+    return {"conversations": rows, "total": total}
+
+
+def console_filter_options() -> dict[str, list[str]]:
+    """The values each filter can take, from the conversations we have."""
+    with connection() as conn:
+        return {
+            name: [
+                row["value"]
+                for row in conn.execute(
+                    f"SELECT DISTINCT {column} AS value FROM conversations c JOIN shipments s ON s.id = c.shipment_id"
+                    f" WHERE {column} IS NOT NULL ORDER BY 1"
+                ).fetchall()
+            ]
+            for name, column in CONSOLE_FILTERS.items()
+        }
+
+
+def console_conversation(conversation_id: int) -> dict[str, Any] | None:
+    """One conversation for the desk: its chat, the NDR, our timeline and the TMS writes.
+    Nothing here holds a TMS key, and the idempotency keys are left out as well."""
+    with connection() as conn:
+        convo = conn.execute(
+            "SELECT c.id, c.state, c.language, c.draft, c.asking, c.proactive, c.remind_at, c.reminded,"
+            " c.taken_over_at, c.created_at, c.updated_at, s.id AS shipment_id, s.awb, s.brand, s.reason,"
+            f" s.language AS language_hint, s.raw, {OPTED_OUT_SQL} AS opted_out"
+            " FROM conversations c JOIN shipments s ON s.id = c.shipment_id WHERE c.id = %s",
+            (conversation_id,),
+        ).fetchone()
+        if convo is None:
+            return None
+        convo["messages"] = conn.execute(
+            "SELECT id, sender, text, sent_at FROM messages WHERE conversation_id = %s ORDER BY id", (conversation_id,)
+        ).fetchall()
+        convo["writes"] = conn.execute(
+            "SELECT id, action, payload, status, tries, last_error, created_at, updated_at"
+            " FROM tms_writes WHERE conversation_id = %s ORDER BY id",
+            (conversation_id,),
+        ).fetchall()
+        convo["timeline"] = conn.execute(
+            "SELECT type, details, at FROM timeline_events WHERE shipment_id = %s ORDER BY id", (convo["shipment_id"],)
+        ).fetchall()
+        convo["llm"] = conn.execute(
+            "SELECT count(*) AS calls, coalesce(sum(cost_usd), 0) AS cost_usd FROM llm_calls WHERE conversation_id = %s",
+            (conversation_id,),
+        ).fetchone()
+    return convo
+
+
+def set_taken_over(conversation_id: int, taken_over_at: datetime | None, event_type: str, details: dict[str, Any]) -> None:
+    """Start (a time) or end (None) a takeover by the NDR desk, and record it in our timeline."""
+    with connection() as conn:
+        row = conn.execute(
+            "UPDATE conversations SET taken_over_at = %s, remind_at = NULL, updated_at = now() WHERE id = %s"
+            " RETURNING shipment_id",
+            (taken_over_at, conversation_id),
+        ).fetchone()
+        add_timeline_event(conn, row["shipment_id"], event_type, details)
+
+
+def has_pending_write(conversation_id: int) -> bool:
+    with connection() as conn:
+        return conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM tms_writes WHERE conversation_id = %s AND status = 'PENDING') AS pending",
+            (conversation_id,),
+        ).fetchone()["pending"]
+
+
+def console_metrics() -> dict[str, Any]:
+    """The counts behind the metrics (docs/plan.md, Phase 6). Over contacted conversations only:
+    contacted means the bot or the desk sent at least one message. Resolved means a re-attempt or
+    RTO confirmed in the TMS, or an opt-out. Booked means a re-attempt confirmed in the TMS. The time
+    to resolve runs from our first message to the first confirmed final write: re-attempt, RTO or
+    opt-out. A later change of mind does not move it. An opt-out still waiting for the TMS counts
+    as resolved but has no time yet."""
+    with connection() as conn:
+        return conn.execute(
+            """
+            WITH per_conversation AS (
+                SELECT c.id,
+                       (SELECT min(m.sent_at) FROM messages m
+                         WHERE m.conversation_id = c.id AND m.sender IN ('bot', 'agent')) AS first_sent,
+                       (SELECT min(w.updated_at) FROM tms_writes w
+                         WHERE w.conversation_id = c.id AND w.status = 'CONFIRMED'
+                           AND w.action IN ('reattempt', 'rto', 'opt_out')) AS resolved_at,
+                       EXISTS (SELECT 1 FROM tms_writes w
+                         WHERE w.conversation_id = c.id AND w.status = 'CONFIRMED' AND w.action = 'reattempt') AS booked,
+                       EXISTS (SELECT 1 FROM tms_writes w
+                         WHERE w.conversation_id = c.id AND w.status = 'CONFIRMED' AND w.action = 'rto') AS rto,
+                       c.state = 'OPTED_OUT' AS opted_out
+                FROM conversations c
+            )
+            SELECT count(*) FILTER (WHERE first_sent IS NOT NULL) AS contacted,
+                   count(*) FILTER (WHERE first_sent IS NOT NULL AND (booked OR rto OR opted_out)) AS resolved,
+                   count(*) FILTER (WHERE first_sent IS NOT NULL AND booked) AS booked,
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM resolved_at - first_sent))
+                       FILTER (WHERE first_sent IS NOT NULL AND resolved_at IS NOT NULL) AS median_resolve_seconds,
+                   (SELECT coalesce(sum(cost_usd), 0) FROM llm_calls) AS llm_cost_usd
+            FROM per_conversation
+            """
+        ).fetchone()

@@ -6,8 +6,9 @@ write to the TMS, and which template to reply with (replies.py). The draft is th
 agreed so far, such as a new address and a slot. It is shown in one summary and written only after
 a clear yes to that summary.
 
-The background job (jobs.py) calls start_proactive(), remind() and resume_writing(). They take the
-same lock as a customer message, so the job and the chat never work on one conversation at once.
+The background job (jobs.py) calls start_proactive(), remind() and resume_writing(). The ops console
+calls take_over(), desk_message(), desk_booking() and hand_back(). They all take the same lock as a
+customer message, so the job, the desk and the chat never work on one conversation at once.
 """
 
 # ==========================================
@@ -19,13 +20,14 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, TypedDict
 
-from src import db, extract, parsing, replies, tms_client
+from src import db, extract, parsing, replies, safety, tms_client
 
 log = logging.getLogger(__name__)
 
 EXITS = ("OPTED_OUT", "CLOSED", "HUMAN")
 # Written in this order. The re-attempt goes last because it closes the NDR.
 WRITE_ORDER = ("address", "prepaid", "reattempt", "rto")
+DESK_ACTIONS = ("reattempt", "address", "prepaid", "rto")  # as the console offers them: the usual one first
 ADDRESS_ASKS = ("address", "line1", "landmark", "pincode")
 # The first message for each NDR reason, and what it asks for.
 OPENINGS = {
@@ -45,6 +47,7 @@ CITY_LANGUAGE = {
 CASH_WORDS = ("cash", "nakad", "naqad", "नकद", "कैश", "பணம்", "கேஷ்")
 DAY_PROBLEMS = {"PAST": "day_past", "TOO_FAR": "day_too_far", "SUNDAY": "day_sunday", "NO_SLOT_LEFT": "no_slot_left"}
 RTO_REASON = "Customer declined the delivery in chat"
+DESK_RTO_REASON = "Marked for return by the NDR desk"
 
 # One lock per conversation, so two messages for one chat are handled one after the other: a second
 # "yes" sees the booking the first one made. The lock is in memory because the app runs one process
@@ -58,6 +61,12 @@ class EvalStart(TypedDict):
     conversation_id: int | None
     messages: list[str]
     error: str | None  # NDR_NOT_FOUND or TMS_UNAVAILABLE
+
+
+class DeskAnswer(TypedDict):
+    refused: str | None     # why a request from the NDR desk was refused, or None
+    status: str | None      # a booking's TMS status: CONFIRMED, PENDING or REJECTED
+    error_code: str | None  # the TMS's reason for a REJECTED booking
 
 
 def utc_now() -> datetime:
@@ -156,12 +165,17 @@ def handle_message(conversation_id: int, text: str, now: datetime | None = None)
         if convo is None:
             raise RuntimeError(f"No conversation {conversation_id}.")
         db.save_message(conversation_id, "customer", text)
-        # 2. Opted out, closed or with a person: the bot stays silent.
-        if convo["state"] in EXITS:
+        # 2. Opted out, closed or with a person: the bot stays silent. A STOP is still acted on,
+        # because STOP is final in every state.
+        if convo["state"] == "OPTED_OUT":
             return []
         if db.is_opted_out(convo["tenant_id"], convo["phone"]):
             convo["state"] = "OPTED_OUT"
             return send_reply(convo, [], now)
+        if convo["state"] in EXITS:
+            if not safety.is_opt_out(text):
+                return []
+            return send_reply(convo, opt_out(convo, convo["language"] or parsing.detect_language(text)), now)
         # 3 to 7: understand, move the state machine, write to the TMS on a confirmed yes.
         parts = respond(convo, text, now)
         # 8. Save and return the reply.
@@ -523,7 +537,7 @@ def write_draft(convo: dict[str, Any], lang: str, now: datetime, retry: bool = F
     while convo["draft"]:
         outcome = convo["draft"][0]
         try:
-            result = send_outcome(convo, outcome)
+            result = send_outcome(convo, outcome, RTO_REASON)
         except RuntimeError as error:
             # The pincode check before an address write could not reach the TMS. Nothing was sent.
             log.warning("Conversation %s: could not write %s: %s", convo["id"], outcome["action"], error)
@@ -547,8 +561,8 @@ def write_draft(convo: dict[str, Any], lang: str, now: datetime, retry: bool = F
     return done + [next_step(convo, lang, now)]
 
 
-def send_outcome(convo: dict[str, Any], outcome: dict[str, Any]) -> tms_client.WriteResult:
-    """One outcome, through the safe write: saved with its key, then sent."""
+def send_outcome(convo: dict[str, Any], outcome: dict[str, Any], rto_reason: str) -> tms_client.WriteResult:
+    """One outcome, through the safe write: saved with its key, then sent. The bot and the desk both use it."""
     conversation_id, action = convo["id"], outcome["action"]
     if action == "address":
         city = (convo["raw"].get("address") or {}).get("city", "")
@@ -557,7 +571,7 @@ def send_outcome(convo: dict[str, Any], outcome: dict[str, Any]) -> tms_client.W
         return tms_client.switch_to_prepaid(conversation_id)
     if action == "reattempt":
         return tms_client.schedule_reattempt(conversation_id, date.fromisoformat(outcome["date"]), outcome["slot"])
-    return tms_client.mark_rto(conversation_id, RTO_REASON)
+    return tms_client.mark_rto(conversation_id, rto_reason)
 
 
 def rejected(convo: dict[str, Any], outcome: dict[str, Any], code: str | None, lang: str, now: datetime) -> list[str]:
@@ -642,7 +656,193 @@ def reminder_wait() -> timedelta:
 
 
 # ==========================================
-# 9. HELPERS
+# 9. THE NDR DESK: TAKEOVER, REPLIES AND BOOKINGS
+# ==========================================
+def desk_view(conversation_id: int, now: datetime | None = None) -> dict[str, Any] | None:
+    """One conversation for the ops console, with what the desk may do next and the days it may
+    book. Worked out here, so the console only displays."""
+    now = now or utc_now()
+    convo = db.console_conversation(conversation_id)
+    if convo is None:
+        return None
+    confirmed = {write["action"] for write in convo["writes"] if write["status"] == "CONFIRMED"}
+    taken = convo["state"] == "HUMAN" and convo["taken_over_at"] is not None
+    # opted_out also covers a STOP on another order of this customer (opt-outs go by phone).
+    convo["opted_out"] = convo["opted_out"] or convo["state"] == "OPTED_OUT"
+    convo["taken_over"] = taken
+    convo["needs_human"] = convo["state"] == "HUMAN" and not taken and not convo["opted_out"]
+    convo["write_pending"] = any(write["status"] == "PENDING" for write in convo["writes"])
+    convo["can_take_over"] = not convo["opted_out"] and not taken
+    # A confirmed RTO is final, so after one the desk books nothing more either.
+    convo["can_book"] = [] if not taken or convo["opted_out"] or "rto" in confirmed else [
+        action for action in DESK_ACTIONS if action != "prepaid" or prepaid_possible(convo["raw"], confirmed)
+    ]
+    convo["days"] = [
+        {"date": day.isoformat(), "label": replies.format_date(day, now, "en"), "slots": parsing.open_slots(day, now)}
+        for day in parsing.bookable_days(now)
+    ]
+    return convo
+
+
+def take_over(conversation_id: int, now: datetime | None = None) -> DeskAnswer:
+    """A person at the NDR desk takes the chat. The bot stays silent until it is handed back,
+    though a STOP is still acted on. Taking it twice changes nothing."""
+    now = now or utc_now()
+    with conversation_lock(conversation_id):
+        convo = db.get_conversation(conversation_id)
+        refused = desk_refusal(convo, needs_takeover=False)
+        if refused:
+            return desk_answer(refused)
+        if is_taken_over(convo):
+            return desk_answer()
+        before = convo["state"]
+        convo["state"], convo["asking"] = "HUMAN", None
+        db.save_conversation(convo)
+        db.set_taken_over(conversation_id, now, "TAKEN_OVER", {"from": before})
+        return desk_answer()
+
+
+def desk_message(conversation_id: int, text: str) -> DeskAnswer:
+    """A reply typed by the desk. The promise guard applies to people as well (CLAUDE.md rule 5)."""
+    text = text.strip()
+    with conversation_lock(conversation_id):
+        convo = db.get_conversation(conversation_id)
+        refused = desk_refusal(convo, needs_takeover=True)
+        if refused:
+            return desk_answer(refused)
+        if not text:
+            return desk_answer("EMPTY")
+        if safety.contains_promise(text):
+            return desk_answer("PROMISE")
+        db.save_message(conversation_id, "agent", text)
+        return desk_answer()
+
+
+def desk_booking(conversation_id: int, action: str, details: dict[str, str], now: datetime | None = None) -> DeskAnswer:
+    """A booking by the desk, through the same safe write as the bot's: saved with its key, then
+    sent. The console asks the desk to confirm first; that is the clear yes. Booking what the TMS
+    already has, as a second click does, writes nothing."""
+    now = now or utc_now()
+    with conversation_lock(conversation_id):
+        convo = db.get_conversation(conversation_id)
+        refused = desk_refusal(convo, needs_takeover=True) or booking_problem(convo, action, details, now)
+        if refused:
+            return desk_answer(refused)
+        if already_confirmed(convo, action, details):
+            return desk_answer(status="CONFIRMED")
+        if db.rto_confirmed(convo["shipment_id"]):
+            return desk_answer("RTO_FINAL")
+        if db.has_pending_write(conversation_id):
+            # The background job is retrying it with its saved key. A new write now could cross it.
+            return desk_answer("WRITE_PENDING")
+        db.next_decision(conversation_id)  # a booking by the desk is a new decision, so it gets new keys
+        try:
+            result = send_outcome(convo, desk_outcome(action, details), DESK_RTO_REASON)
+        except RuntimeError as error:
+            # The pincode check could not reach the TMS, or the stored key could not be read. The TMS
+            # has confirmed nothing. A write saved before the error stays PENDING for the background job.
+            log.warning("Conversation %s: desk could not book %s: %s", conversation_id, action, error)
+            return desk_answer("TMS_UNAVAILABLE")
+        db.save_timeline_event(
+            convo["shipment_id"], "DESK_BOOKING", {"action": action, "write_id": result["write_id"], "status": result["status"]}
+        )
+        return desk_answer(status=result["status"], error_code=result["error_code"])
+
+
+def hand_back(conversation_id: int) -> DeskAnswer:
+    """Give the chat back to the bot. It starts again from what the TMS has confirmed: done if a
+    re-attempt or RTO is booked, otherwise collecting. The bot sends nothing until the customer writes."""
+    with conversation_lock(conversation_id):
+        convo = db.get_conversation(conversation_id)
+        refused = desk_refusal(convo, needs_takeover=True)
+        if refused:
+            return desk_answer(refused)
+        if db.has_pending_write(conversation_id):
+            return desk_answer("WRITE_PENDING")
+        # The draft is dropped: a yes after this must answer a summary the bot shows after it.
+        convo["draft"], convo["asking"] = [], None
+        convo["state"] = "DONE" if db.confirmed_actions(conversation_id) & {"reattempt", "rto"} else "COLLECTING"
+        db.save_conversation(convo)
+        db.set_taken_over(conversation_id, None, "HANDED_BACK", {"to": convo["state"]})
+        return desk_answer()
+
+
+def desk_answer(refused: str | None = None, status: str | None = None, error_code: str | None = None) -> DeskAnswer:
+    return DeskAnswer(refused=refused, status=status, error_code=error_code)
+
+
+def is_taken_over(convo: dict[str, Any]) -> bool:
+    return convo["state"] == "HUMAN" and convo["taken_over_at"] is not None
+
+
+def desk_refusal(convo: dict[str, Any] | None, needs_takeover: bool) -> str | None:
+    """NOT_FOUND, OPTED_OUT (STOP is final for people too), or NOT_TAKEN_OVER."""
+    if convo is None:
+        return "NOT_FOUND"
+    if convo["state"] == "OPTED_OUT" or db.is_opted_out(convo["tenant_id"], convo["phone"]):
+        return "OPTED_OUT"
+    if needs_takeover and not is_taken_over(convo):
+        return "NOT_TAKEN_OVER"
+    return None
+
+
+def booking_problem(convo: dict[str, Any], action: str, details: dict[str, str], now: datetime) -> str | None:
+    """The same checks as a booking by the bot: the day window, Sundays and passed slots for a
+    re-attempt, and a six-digit pincode for an address. The TMS checks serviceability next."""
+    if action not in DESK_ACTIONS:
+        return "BAD_ACTION"
+    if action == "reattempt":
+        try:
+            day = date.fromisoformat(details.get("date") or "")
+        except ValueError:
+            return "BAD_DAY"
+        # The console offers only bookable days and slots, so this catches a slot that started meanwhile.
+        return "BAD_DAY" if parsing.slot_problem(day, details.get("slot") or "", now) else None
+    if action == "address":
+        if not (details.get("line1") or "").strip():
+            return "NO_LINE1"
+        if not parsing.is_valid_pincode((details.get("pincode") or "").strip()):
+            return "BAD_PINCODE"
+    if action == "prepaid" and not prepaid_possible(convo["raw"], db.confirmed_actions(convo["id"])):
+        return "NOT_COD"
+    return None
+
+
+def desk_outcome(action: str, details: dict[str, str]) -> dict[str, Any]:
+    """The desk's booking in the shape the bot's draft uses, so send_outcome() takes both."""
+    if action == "reattempt":
+        return {"action": "reattempt", "date": details["date"], "slot": details["slot"]}
+    if action == "address":
+        return {
+            "action": "address",
+            "line1": details["line1"].strip(),
+            "landmark": (details.get("landmark") or "").strip(),
+            "pincode": details["pincode"].strip(),
+        }
+    return {"action": action}
+
+
+def already_confirmed(convo: dict[str, Any], action: str, details: dict[str, str]) -> bool:
+    """Whether the TMS already has exactly this booking from this conversation."""
+    if action == "rto":
+        return db.rto_confirmed(convo["shipment_id"])
+    if action == "prepaid":
+        return "prepaid" in db.confirmed_actions(convo["id"])
+    booked = db.last_confirmed_payload(convo["id"], action)
+    if booked is None:
+        return False
+    if action == "reattempt":
+        return (booked.get("date"), booked.get("slot")) == (details.get("date"), details.get("slot"))
+    outcome = desk_outcome(action, details)
+    return all(booked.get(part) == outcome[part] for part in ("line1", "landmark", "pincode"))
+
+
+def prepaid_possible(raw: dict[str, Any], confirmed: set[str]) -> bool:
+    return raw.get("payment_mode") == "COD" and "prepaid" not in confirmed
+
+
+# ==========================================
+# 10. HELPERS
 # ==========================================
 def say(key: str, lang: str, **values: str) -> str:
     return replies.render(key, lang, **values)

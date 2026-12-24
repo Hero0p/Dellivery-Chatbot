@@ -66,3 +66,4 @@ Each rescue saves ₹150 to ₹200 in freight. The ₹10 covers the LLM only. In
 6. **Attempts before RTO.** 51% of NDRs are already a second failed attempt. After how many does the courier mark RTO? It decides who we contact first.
 7. **The backlog at go-live.** We message only customers whose delivery fails after we switch on. NDRs already open that day stay with the desk. Should we contact them too, and from how far back?
 8. **After the reminder.** One reminder, then the chat goes to the desk without a message to the customer. Should the customer be told that someone will call?
+9. **STOP in eval runs.** Every NDR made with the sandbox's `POST /v1/sandbox/ndr` has the same phone number. STOP covers the phone number, so after a STOP case, the other cases on that key get no messages. Will your evaluators use a fresh key for each STOP case? If not, should STOP in an eval conversation cover only that AWB?

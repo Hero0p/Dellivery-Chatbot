@@ -46,7 +46,7 @@ src/db.py             one connection pool and the SQL functions
 src/prompts/          prompts as .txt files
 src/templates/        replies as JSON: en, hinglish, hi, ta
 frontend/             React app
-scripts/              schema.sql, roles.sql, setup_db.py, enquiry.py, load_ndrs.py, eval_smoke.py, register_webhook.py
+scripts/              schema.sql, roles.sql, setup_db.py, enquiry.py, eval_smoke.py
 evals/                sample replay and our own hard cases
 tests/                pytest and the fake TMS
 docs/                 discovery.md, plan.md, instructions.md, tms_notes.md
@@ -62,7 +62,7 @@ docs/                 discovery.md, plan.md, instructions.md, tms_notes.md
 Order inside it:
 
 1. Lock the conversation and save the message
-2. Return if it is opted out, closed or taken over by a human
+2. Return if it is opted out. If it is closed or taken over by a human, act only on STOP and otherwise stay silent
 3. STOP check, then abuse check
 4. Parse dates, pincode and address locally
 5. If the intent is still unclear, mask the text and call Gemini
