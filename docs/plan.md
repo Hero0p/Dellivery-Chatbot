@@ -354,6 +354,7 @@ One container serves the API, the background loop and the React files, with Post
 | `TMS_BASE_URL`, `TMS_API_KEY` | Sandbox address and your own key |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Extraction |
 | `KEY_ENCRYPTION_SECRET` | Encrypts stored TMS keys |
+| `OPS_CONTACT` | Shown to customers when a chat is closed or a return is final |
 | `OPS_PASSWORD`, `SESSION_SECRET` | Ops login |
 | `EVAL_HOOKS_ENABLED` | `true` on the submitted deployment |
 | `REMINDER_AFTER_MINUTES`, `QUIET_HOURS` | Contact rules |

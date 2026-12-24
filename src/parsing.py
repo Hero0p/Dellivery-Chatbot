@@ -221,9 +221,12 @@ def parse_address(text: str) -> Address:
     text = re.sub(rf"\b({LANDMARK_LABEL})\s*:\s*", r"\1 ", text, flags=re.IGNORECASE)
     for sentence in re.split(r"[.।!?;:]+(?:\s+|$)", text):
         normalised = normalise(sentence)
+        has_number = any(ch.isdigit() for ch in sentence)
         # "The address is wrong", "पता गलत है": a complaint, not part of the address.
-        if not any(ch.isdigit() for ch in sentence) and has_any(normalised, COMPLAINT_WORDS):
+        if not has_number and has_any(normalised, COMPLAINT_WORDS):
             continue
+        # "Please come tomorrow evening" beside an address: no number and no address word, so not line1.
+        part_of_line1 = has_number or has_any(normalised, ADDRESS_WORDS)
         for part in sentence.split(","):
             part = " ".join(part.split()).strip(" -")
             if not part:
@@ -233,7 +236,7 @@ def parse_address(text: str) -> Address:
                 landmark = match.group(1).strip()
                 continue
             part = LEAD_FILLER.sub("", part).strip()
-            if part:
+            if part and part_of_line1:
                 kept.append(part)
 
     line1 = ", ".join(kept)
@@ -243,6 +246,26 @@ def parse_address(text: str) -> Address:
     if not has_number or not (has_any(normalise(line1), ADDRESS_WORDS) or landmark or pincode):
         line1 = ""
     return Address(line1=line1 or None, landmark=landmark or None, pincode=pincode)
+
+
+def clean_line1(text: str) -> str | None:
+    """A reply to "send your house number and street", taken as line1. It must hold a number."""
+    line1 = LEAD_FILLER.sub("", " ".join(PHONE.sub(" ", text).split())).strip(" .,-।")
+    return line1 if any(ch.isdigit() for ch in line1) else None
+
+
+def clean_landmark(text: str) -> str | None:
+    """A reply to "send a landmark", without "near" or "ke paas" around it."""
+    part = " ".join(PHONE.sub(" ", text).split()).strip(" .,-।")
+    match = LANDMARK_FIRST.match(part) or LANDMARK_LAST.match(part)
+    return (match.group(1) if match else part).strip(" .,-") or None
+
+
+NO_LANDMARK = ("no landmark", "none", "nothing", "koi nahi", "koi landmark nahi", "कोई नहीं", "कोई लैंडमार्क नहीं", "எதுவும் இல்லை", "அடையாளம் இல்லை")
+
+
+def says_no_landmark(text: str) -> bool:
+    return is_bare_no(text) or has_any(normalise(text), NO_LANDMARK)
 
 
 def mentions_address(text: str) -> bool:

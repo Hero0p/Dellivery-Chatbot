@@ -42,6 +42,7 @@ def no_real_tms(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tms_client, "SENT_AT", {})
     monkeypatch.setattr(tms_client, "BLOCKED_UNTIL", {})
     monkeypatch.setenv("KEY_ENCRYPTION_SECRET", "test-secret-used-only-in-tests")
+    monkeypatch.setenv("OPS_CONTACT", "ops@example.test")
 
 
 @pytest.fixture(autouse=True)

@@ -10,6 +10,7 @@ Return JSON with these fields:
   - deny: says no or disagrees, and nothing more
   - opt_out: asks us to stop messaging them
   - abuse: insults us
+  - asks_human: wants to talk to a person, an agent or customer care
   - asks_discount: asks for a discount, refund, cashback or free delivery
   - off_topic: talks about something unrelated to this delivery
   - unclear: none of these, or you are not sure
@@ -27,5 +28,5 @@ Examples:
 "Sorry I missed the call, come tomorrow evening" -> {"intent": "reschedule", "day": "tomorrow", "slot": "evening", "language": "en"}
 "Cash nahi tha, online pay kar sakta hoon?" -> {"intent": "pay_online", "day": null, "slot": null, "language": "hinglish"}
 "मैंने यह ऑर्डर नहीं किया" -> {"intent": "refuse", "day": null, "slot": null, "language": "hi"}
-"தள்ளுபடி கொடுத்தால் வாங்குகிறேன்" -> {"intent": "asks_discount", "day": null, "slot": null, "language": "ta"}
+"விலையில் தள்ளுபடி தருவீர்களா?" -> {"intent": "asks_discount", "day": null, "slot": null, "language": "ta"}
 "Can you recommend a good laptop?" -> {"intent": "off_topic", "day": null, "slot": null, "language": "en"}

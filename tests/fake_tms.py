@@ -15,6 +15,7 @@ Plan failures by adding to fake["plan"]. Each request takes the next one:
 import copy
 import json
 import re
+import threading
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -33,13 +34,17 @@ def new_fake(ndr_count: int = 0, today: date | None = None) -> dict[str, Any]:
         "plan": [],
         "calls": [],  # (method, path, idempotency key) for every request that arrived
         "next_id": 1,
+        # One request at a time, as if the TMS deduplicated keys atomically. Assumed: not tested on the sandbox.
+        "lock": threading.Lock(),
     }
     for _ in range(ndr_count):
         add_ndr(fake)
     return fake
 
 
-def add_ndr(fake: dict[str, Any], reason: str = "CUSTOMER_NOT_REACHABLE", newest: bool = False) -> dict[str, Any]:
+def add_ndr(
+    fake: dict[str, Any], reason: str = "CUSTOMER_NOT_REACHABLE", newest: bool = False, language: str | None = None, city: str = "Pune"
+) -> dict[str, Any]:
     """A new open NDR and its shipment. newest=True puts it on page 1, as a new arrival would."""
     n = fake["next_id"]
     fake["next_id"] += 1
@@ -54,8 +59,8 @@ def add_ndr(fake: dict[str, Any], reason: str = "CUSTOMER_NOT_REACHABLE", newest
         "attempted_at": "2026-12-22T10:00:00Z",
         "payment_mode": "COD",
         "cod_amount": 999,
-        "customer": {"name": "Test Customer", "phone": f"90000{n:05d}", "preferred_language": None},
-        "address": {"line1": "Flat 1, Test Road", "city": "Pune", "pincode": "411001"},
+        "customer": {"name": "Test Customer", "phone": f"90000{n:05d}", "preferred_language": language},
+        "address": {"line1": "Flat 1, Test Road", "city": city, "pincode": "411001"},
         "items": [{"sku": "SKU1", "name": "Earbuds", "qty": 1}],
     }
     if newest:
@@ -90,6 +95,11 @@ def bookings(fake: dict[str, Any], awb: str) -> int:
 # 2. ONE REQUEST
 # ==========================================
 def handle(fake: dict[str, Any], request: httpx.Request) -> httpx.Response:
+    with fake["lock"]:
+        return handle_one(fake, request)
+
+
+def handle_one(fake: dict[str, Any], request: httpx.Request) -> httpx.Response:
     fake["calls"].append((request.method, request.url.path, request.headers.get("idempotency-key")))
     planned = fake["plan"].pop(0) if fake["plan"] else None
     if planned == "500":
@@ -173,8 +183,10 @@ def apply_write(fake: dict[str, Any], awb: str, action: str, body: dict[str, Any
             day = date.fromisoformat(body.get("date", ""))
         except ValueError:
             day = None
-        if day is None or not today <= day <= today + timedelta(days=3) or day.weekday() == 6:
+        if day is None or not today <= day <= today + timedelta(days=3):
             return 422, {"error": {"code": "BAD_DATE", "message": f"date must be between {today} and {today + timedelta(days=3)}"}}
+        if day.weekday() == 6:
+            return 422, {"error": {"code": "SUNDAY", "message": "No deliveries on Sunday"}}
         if body.get("slot") not in ("morning", "afternoon", "evening"):
             return 422, {"error": {"code": "BAD_SLOT", "message": "slot must be morning, afternoon or evening"}}
         shipment["next_attempt"] = {"date": body["date"], "slot": body["slot"]}

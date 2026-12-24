@@ -101,13 +101,23 @@ def mask_for_llm(text: str, customer_name: str | None = None) -> str | None:
 def mask_log_record(record: logging.LogRecord) -> bool:
     """A logging filter: no phone number or long number reaches the logs, even by mistake.
     Install it with handler.addFilter(mask_log_record). Message text itself is never logged."""
+    if isinstance(record.args, tuple):
+        # Mask text arguments in place and keep the tuple: uvicorn's access formatter unpacks it.
+        record.args = tuple(mask(arg) if isinstance(arg, str) else arg for arg in record.args)
     try:
         message = record.getMessage()
+        masked = mask(message)
     except (TypeError, ValueError):
         # A log call with the wrong arguments must not crash the request; log its parts instead.
-        message = f"{record.msg} {record.args}"
-    record.msg = mask(message)
-    record.args = None
+        message, masked = "", mask(f"{record.msg} {record.args}")
+    if masked != message:
+        # Something outside the text arguments needed masking, such as a phone number passed as an int.
+        record.msg, record.args = masked, None
+    # A traceback can quote values too: a Postgres error may show the row it rejected.
+    if record.exc_info and not record.exc_text:
+        record.exc_text = logging.Formatter().formatException(record.exc_info)
+    if record.exc_text:
+        record.exc_text = mask(record.exc_text)
     return True
 
 

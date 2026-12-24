@@ -28,6 +28,8 @@ PROMPT = (Path(__file__).resolve().parent / "prompts" / "extract.txt").read_text
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 TIMEOUT_SECONDS = 6.0  # the customer is waiting; after this the keyword fallback answers
 HTTP: httpx.Client | None = None
+# US dollars per million tokens, input then output, from the Gemini pricing page (December 2026).
+PRICES_PER_MILLION = {"gemini-3.1-flash-lite": (0.25, 1.50), "gemini-3.5-flash-lite": (0.30, 2.50)}
 
 
 class Intent(StrEnum):
@@ -39,6 +41,7 @@ class Intent(StrEnum):
     DENY = "deny"
     OPT_OUT = "opt_out"
     ABUSE = "abuse"
+    ASKS_HUMAN = "asks_human"
     ASKS_DISCOUNT = "asks_discount"
     OFF_TOPIC = "off_topic"
     UNCLEAR = "unclear"
@@ -94,12 +97,22 @@ def http_client() -> httpx.Client:
     return HTTP
 
 
+def cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
+    """What one Gemini call cost. A model missing from the price table counts as 0, with a warning."""
+    if model not in PRICES_PER_MILLION:
+        log.warning("No price known for Gemini model %s: its cost is recorded as 0", model)
+        return 0.0
+    input_price, output_price = PRICES_PER_MILLION[model]
+    return (input_tokens * input_price + output_tokens * output_price) / 1_000_000
+
+
 # ==========================================
 # 2. UNDERSTAND ONE MESSAGE
 # ==========================================
-def understand(text: str, customer_name: str | None = None) -> Understanding:
+def understand(text: str, customer_name: str | None = None, allow_llm: bool = True) -> Understanding:
     """The intent and details of one customer message, checked in the plan's order:
-    STOP, abuse, local parsing, then Gemini with masked text, then keywords."""
+    STOP, abuse, local parsing, then Gemini with masked text, then keywords.
+    allow_llm=False when the message answers an address question: it then never goes to Gemini."""
     address = parsing.parse_address(text)
     result = Understanding(
         intent=Intent.UNCLEAR.value,
@@ -128,7 +141,7 @@ def understand(text: str, customer_name: str | None = None) -> Understanding:
         return result
 
     # 4: Gemini, only now, and only with masked text that cannot hold an address.
-    masked = safety.mask_for_llm(text, customer_name)
+    masked = safety.mask_for_llm(text, customer_name) if allow_llm else None
     answer = ask_gemini(masked) if masked is not None else None
     if answer is not None:
         extraction, input_tokens, output_tokens = answer
@@ -162,9 +175,19 @@ REFUSE_PHRASES = (
 )
 
 
+HUMAN_PHRASES = (
+    "talk to a human", "talk to a person", "speak to a human", "speak to a person", "real person", "human agent",
+    "talk to someone", "speak to someone", "customer care", "customer support", "talk to an agent", "speak to an agent",
+    "agent se baat", "insaan se baat", "kisi se baat", "manager se baat", "किसी से बात", "इंसान से बात", "एजेंट से बात",
+    "मैनेजर से बात", "மனிதரிடம் பேச", "ஏஜென்டிடம் பேச", "அதிகாரியிடம் பேச", "யாரிடமாவது பேச",
+)
+
+
 def local_intent(text: str, found: Understanding) -> str | None:
     """Step 3: what the message means from local parsing alone, or None if it is not clear.
     An address is always settled here, because address text never goes to the LLM."""
+    if parsing.has_any(parsing.normalise(text), HUMAN_PHRASES):
+        return Intent.ASKS_HUMAN.value
     if parsing.mentions_address(text):
         return Intent.FIX_ADDRESS.value
     # "Ghar pe nahi tha, parso subah" names a day and a slot: a reschedule, not a refusal.

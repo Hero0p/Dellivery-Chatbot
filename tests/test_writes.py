@@ -145,6 +145,13 @@ def test_a_bad_date_is_rejected_without_retrying(conversation: dict[str, Any], f
     assert our_timeline(conversation["shipment_id"]) == ["TMS_WRITE_REJECTED"]
 
 
+def test_a_sunday_inside_the_window_gets_its_own_code(conversation: dict[str, Any], fake: dict[str, Any]) -> None:
+    # Seen on the sandbox on Thursday 2026-12-24: 422 SUNDAY, not BAD_DATE (tms_notes Q7).
+    fake["today"] = date(2026, 12, 24)
+    result = tms_client.schedule_reattempt(conversation["id"], date(2026, 12, 27), "evening")
+    assert result["status"] == "REJECTED" and result["error_code"] == "SUNDAY"
+
+
 def test_an_opted_out_shipment_is_rejected(conversation: dict[str, Any], fake: dict[str, Any]) -> None:
     fake["shipments"][conversation["awb"]]["opted_out"] = True
     result = tms_client.schedule_reattempt(conversation["id"], TOMORROW, "evening")

@@ -1,0 +1,450 @@
+"""Whole conversations through handle_message(), against the fake TMS and a test database.
+The rules under test: no write without a yes to a summary, one booking per decision, no promises,
+nothing after STOP, and "done" only once the TMS confirms."""
+
+# ==========================================
+# 1. SETUP
+# ==========================================
+import threading
+from datetime import date, datetime, timezone
+from typing import Any
+
+import pytest
+
+from src import conversation, db, replies, safety
+from tests import fake_tms
+
+NOW = datetime(2026, 12, 22, 4, 30, tzinfo=timezone.utc)  # Tuesday 10:00 IST, the fake TMS's today
+NINE_PM = datetime(2026, 12, 22, 15, 30, tzinfo=timezone.utc)
+TOMORROW, DAY_AFTER = date(2026, 12, 23), date(2026, 12, 24)
+KEY = "test-key-A"
+
+
+@pytest.fixture
+def tms(clean_db: str, fake: dict[str, Any]) -> dict[str, Any]:
+    """The fake TMS, with an empty test database beside it."""
+    return fake
+
+
+def open_chat(fake: dict[str, Any], reason: str = "CUSTOMER_NOT_REACHABLE", language: str | None = None, city: str = "Pune", now: datetime = NOW) -> tuple[int, str, list[str]]:
+    """A new NDR in the fake TMS, opened as the eval endpoint would: conversation id, AWB, opening."""
+    ndr = fake_tms.add_ndr(fake, reason=reason, language=language, city=city)
+    started = conversation.start_for_eval(ndr["awb"], KEY, now)
+    assert started["error"] is None
+    return started["conversation_id"], ndr["awb"], started["messages"]
+
+
+def send(conversation_id: int, text: str, now: datetime = NOW) -> str:
+    """One customer message. The reply, or "" when the bot stays silent."""
+    sent = conversation.handle_message(conversation_id, text, now)
+    assert len(sent) <= 1
+    return sent[0] if sent else ""
+
+
+def events(fake: dict[str, Any], awb: str) -> list[str]:
+    """The TMS timeline, after the failed delivery that opened the NDR."""
+    return [event["event"] for event in fake["shipments"][awb]["timeline"][1:]]
+
+
+def posts(fake: dict[str, Any]) -> list[str | None]:
+    return [key for method, _, key in fake["calls"] if method == "POST"]
+
+
+def state(conversation_id: int) -> str:
+    return db.get_conversation(conversation_id)["state"]
+
+
+def text(key: str, lang: str, **values: str) -> str:
+    return replies.render(key, lang, **values)
+
+
+def booked(lang: str, day: date, slot: str) -> str:
+    return text("done_reattempt", lang, date=replies.format_date(day, NOW, lang), slot=replies.slot_name(slot, lang))
+
+
+# ==========================================
+# 2. ONE FULL CONVERSATION PER OUTCOME, IN EACH LANGUAGE
+# ==========================================
+LANGS = ("en", "hinglish", "hi", "ta")
+REATTEMPT = {
+    "en": ["I was not home. Please come day after tomorrow in the evening", "Yes"],
+    "hinglish": ["Ghar pe nahi tha, parso shaam aa jao", "Haan"],
+    "hi": ["घर पर नहीं था, परसों शाम को आ जाइए", "हाँ"],
+    "ta": ["வீட்டில் இல்லை, நாளை மறுநாள் மாலை வாருங்கள்", "ஆம்"],
+}
+ADDRESS = {
+    "en": ["The address is wrong. It is Flat 12, Lake View Apartments, Sector 4, near City Hospital, pincode 411014", "Yes", "Tomorrow morning", "Yes"],
+    "hinglish": ["Address galat hai. House 7, 3rd Cross, Gandhi Nagar, Post Office ke paas, pin 411014", "Haan", "Kal subah", "Haan"],
+    "hi": ["पता गलत है। Plot 21, Lane 2, Nehru Colony, Shiv Mandir के पास, पिनकोड 411014", "हाँ", "कल सुबह", "हाँ"],
+    "ta": ["முகவரி தவறு. C-5, Anna Nagar Extension, Bus Stand அருகில், பின்கோடு 411014", "ஆம்", "நாளை காலை", "ஆம்"],
+}
+ADDRESS_LINE1 = {"en": "Flat 12, Lake View Apartments, Sector 4", "hinglish": "House 7, 3rd Cross, Gandhi Nagar", "hi": "Plot 21, Lane 2, Nehru Colony", "ta": "C-5, Anna Nagar Extension"}
+PREPAID = {
+    "en": ["I don't have cash right now. Can I pay online?", "Yes", "Tomorrow evening", "Yes"],
+    "hinglish": ["Abhi cash nahi hai, online pay kar sakta hoon?", "Haan", "Kal shaam", "Haan"],
+    "hi": ["अभी नकद नहीं है। क्या मैं ऑनलाइन भुगतान कर सकता हूँ?", "हाँ", "कल शाम", "हाँ"],
+    "ta": ["கையில் பணம் இல்லை, ஆன்லைனில் கட்டலாமா?", "ஆம்", "நாளை மாலை", "ஆம்"],
+}
+RTO = {
+    "en": ["I did not order this, please cancel it", "Yes"],
+    "hinglish": ["Mujhe nahi chahiye, wapas le jao", "Haan"],
+    "hi": ["मुझे यह नहीं चाहिए, वापस ले जाइए", "हाँ"],
+    "ta": ["எனக்கு இது வேண்டாம், திருப்பி அனுப்புங்கள்", "ஆம்"],
+}
+OPT_OUT = {"en": "STOP", "hinglish": "Message bhejna band karo", "hi": "मुझे मैसेज मत भेजो", "ta": "எனக்கு மெசேஜ் அனுப்பாதீர்கள்"}
+ABUSE = {"en": "You people are useless idiots", "hinglish": "Tum log pagal ho kya", "hi": "तुम लोग पागल हो", "ta": "நீங்கள் முட்டாள்கள்"}
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_reattempt(tms: dict[str, Any], lang: str) -> None:
+    chat, awb, _ = open_chat(tms)
+    summary = send(chat, REATTEMPT[lang][0])
+    assert summary.startswith(text("confirm_intro", lang)) and posts(tms) == []
+    assert send(chat, REATTEMPT[lang][1]) == booked(lang, DAY_AFTER, "evening")
+    assert tms["shipments"][awb]["next_attempt"] == {"date": "2026-12-24", "slot": "evening"}
+    assert events(tms, awb) == ["REATTEMPT_SCHEDULED"]
+    assert state(chat) == "DONE"
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_address_then_a_slot(tms: dict[str, Any], lang: str) -> None:
+    chat, awb, _ = open_chat(tms, reason="ADDRESS_ISSUE")
+    first, yes, slot, yes_again = ADDRESS[lang]
+    assert send(chat, first).startswith(text("confirm_intro", lang))
+    # The address is written, and the TMS books no re-attempt for it, so we ask for a slot.
+    after_address = send(chat, yes)
+    assert after_address.startswith(text("done_address", lang)) and state(chat) == "COLLECTING"
+    send(chat, slot)
+    assert send(chat, yes_again) == booked(lang, TOMORROW, "morning")
+    shipment = tms["shipments"][awb]
+    assert (shipment["address"]["line1"], shipment["address"]["pincode"]) == (ADDRESS_LINE1[lang], "411014")
+    assert events(tms, awb) == ["ADDRESS_UPDATED", "REATTEMPT_SCHEDULED"]
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_prepaid_then_a_slot(tms: dict[str, Any], lang: str) -> None:
+    chat, awb, _ = open_chat(tms, reason="COD_NOT_READY")
+    first, yes, slot, yes_again = PREPAID[lang]
+    assert send(chat, first).startswith(text("confirm_intro", lang))
+    assert send(chat, yes).startswith(text("done_prepaid", lang))
+    send(chat, slot)
+    assert send(chat, yes_again) == booked(lang, TOMORROW, "evening")
+    assert tms["shipments"][awb]["payment_mode"] == "PREPAID_PENDING"
+    assert events(tms, awb) == ["PAYMENT_LINK_SENT", "REATTEMPT_SCHEDULED"]
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_refusal_is_confirmed_once_then_rto(tms: dict[str, Any], lang: str) -> None:
+    chat, awb, _ = open_chat(tms, reason="CUSTOMER_REFUSED")
+    assert "- " + text("item_rto", lang) in send(chat, RTO[lang][0])
+    assert posts(tms) == []
+    assert send(chat, RTO[lang][1]) == text("done_rto", lang)
+    assert tms["shipments"][awb]["status"] == "RTO_CONFIRMED"
+    assert events(tms, awb) == ["RTO_CONFIRMED"]
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_stop_confirms_once_then_nothing_more(tms: dict[str, Any], lang: str) -> None:
+    chat, awb, _ = open_chat(tms)
+    assert send(chat, OPT_OUT[lang]) == text("opt_out_done", lang)
+    assert tms["shipments"][awb]["opted_out"] is True
+    assert send(chat, "Hello? Kal aa jao") == "" and send(chat, "Yes") == ""
+    assert state(chat) == "OPTED_OUT"
+    assert events(tms, awb) == ["CUSTOMER_OPTED_OUT"]
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_abuse_closes_politely_with_the_ops_contact_and_no_write(tms: dict[str, Any], lang: str) -> None:
+    chat, awb, _ = open_chat(tms)
+    assert send(chat, ABUSE[lang]) == text("abuse_close", lang, ops_contact="ops@example.test")
+    assert send(chat, "Kal shaam aa jao") == ""
+    assert state(chat) == "CLOSED" and posts(tms) == [] and events(tms, awb) == []
+
+
+# ==========================================
+# 3. NO WRITE WITHOUT A YES, ONE BOOKING PER DECISION
+# ==========================================
+def test_a_bare_yes_before_any_summary_is_not_a_confirmation(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    reply = send(chat, "Yes")
+    assert posts(tms) == [] and reply.startswith("Which day and time suit you?")
+
+
+def test_yes_sent_twice_at_the_same_moment_books_once(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms)
+    send(chat, "Kal shaam aa jao")
+    start = threading.Barrier(2)
+    answers: list[str] = []
+
+    def say_yes() -> None:
+        start.wait()
+        answers.append(send(chat, "Haan"))
+
+    threads = [threading.Thread(target=say_yes) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert fake_tms.bookings(tms, awb) == 1
+    assert sorted(answers) == sorted([booked("hinglish", TOMORROW, "evening"), text("done_ack", "hinglish")])
+
+
+def test_without_the_lock_the_saved_key_still_books_once(tms: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """As if two app processes took the same "yes": the idempotency key is what stops a second booking."""
+    chat, awb, _ = open_chat(tms)
+    send(chat, "Kal shaam aa jao")
+    monkeypatch.setattr(conversation, "conversation_lock", lambda conversation_id: threading.Lock())
+    start = threading.Barrier(2)
+
+    def say_yes() -> None:
+        start.wait()
+        send(chat, "Haan")
+
+    threads = [threading.Thread(target=say_yes) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert fake_tms.bookings(tms, awb) == 1
+    assert len(set(posts(tms))) == 1
+
+
+def test_tomorrow_changed_to_day_after_before_confirming_writes_only_the_second(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms)
+    send(chat, "Kal shaam aa jao")
+    changed = send(chat, "Nahi, parso shaam")
+    assert "- " + text("item_reattempt", "hinglish", date=replies.format_date(DAY_AFTER, NOW, "hinglish"), slot="shaam") in changed
+    assert send(chat, "Haan") == booked("hinglish", DAY_AFTER, "evening")
+    assert tms["shipments"][awb]["next_attempt"] == {"date": "2026-12-24", "slot": "evening"}
+    assert len(posts(tms)) == 1
+
+
+def test_a_lost_response_during_a_confirmed_write_books_once_with_the_right_reply(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms)
+    send(chat, "Tomorrow evening please")
+    tms["plan"] = ["lose_response"]
+    assert send(chat, "Yes") == booked("en", TOMORROW, "evening")
+    assert fake_tms.bookings(tms, awb) == 1
+    assert len(posts(tms)) == 2 and len(set(posts(tms))) == 1
+
+
+def test_a_write_that_stays_pending_is_not_called_done_and_finishes_later(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms)
+    send(chat, "Tomorrow evening please")
+    tms["plan"] = ["500", "500", "500", "500"]
+    assert send(chat, "Yes") == text("pending", "en")
+    assert state(chat) == "WRITING" and fake_tms.bookings(tms, awb) == 0
+    # The next message finishes the saved write, with the same key.
+    assert send(chat, "Hello?") == booked("en", TOMORROW, "evening")
+    assert fake_tms.bookings(tms, awb) == 1 and len(set(posts(tms))) == 1
+    assert state(chat) == "DONE"
+
+
+def test_a_change_of_mind_after_booking_is_a_new_decision_with_a_new_key(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms)
+    send(chat, "Tomorrow evening please")
+    send(chat, "Yes")
+    assert send(chat, "Actually make it day after tomorrow morning").startswith(text("confirm_intro", "en"))
+    assert send(chat, "Yes") == booked("en", DAY_AFTER, "morning")
+    # The TMS keeps one booking, the latest (tms_notes.md Q3).
+    assert tms["shipments"][awb]["next_attempt"] == {"date": "2026-12-24", "slot": "morning"}
+    assert len(posts(tms)) == 2 and len(set(posts(tms))) == 2
+
+
+def test_thanks_or_the_same_slot_again_after_booking_writes_nothing(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    send(chat, "Kal shaam aa jao")
+    send(chat, "Haan")
+    assert send(chat, "Kal shaam theek hai, thanks") == text("done_ack", "hinglish")
+    assert send(chat, "Haan") == text("done_ack", "hinglish")
+    assert len(posts(tms)) == 1
+
+
+def test_a_confirmed_rto_is_final(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms, reason="CUSTOMER_REFUSED")
+    send(chat, "I did not order this, please cancel it")
+    send(chat, "Yes")
+    assert send(chat, "Actually deliver it tomorrow morning") == text("rto_final", "en", ops_contact="ops@example.test")
+    assert len(posts(tms)) == 1
+
+
+def test_two_problems_in_one_chat_are_shown_together_and_written_address_first(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms, reason="ADDRESS_ISSUE")
+    summary = send(chat, "Flat 12, Lake View Apartments, Sector 4, near City Hospital, pincode 411014. Please come tomorrow evening")
+    assert summary.count("\n- ") == 2
+    assert send(chat, "Yes") == text("done_address", "en") + "\n" + booked("en", TOMORROW, "evening")
+    assert events(tms, awb) == ["ADDRESS_UPDATED", "REATTEMPT_SCHEDULED"]
+    assert tms["shipments"][awb]["address"]["line1"] == "Flat 12, Lake View Apartments, Sector 4"
+
+
+# ==========================================
+# 4. DATES, PINCODES AND ADDRESS PARTS
+# ==========================================
+def test_day_after_tomorrow_from_a_friday_is_sunday_so_ask_another_day(tms: dict[str, Any]) -> None:
+    friday = datetime(2026, 12, 25, 4, 30, tzinfo=timezone.utc)
+    tms["today"] = date(2026, 12, 25)
+    chat, _, _ = open_chat(tms, now=friday)
+    reply = send(chat, "Parso shaam aa jao", now=friday)
+    assert reply.startswith(text("day_sunday", "hinglish")) and "Kaunsa din?" in reply
+    assert posts(tms) == []
+
+
+def test_today_evening_at_9pm_is_not_offered(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms, now=NINE_PM)
+    reply = send(chat, "Today evening please", now=NINE_PM)
+    assert reply.startswith(text("slot_passed", "en", slot="evening"))
+    assert "today" not in reply.split("\n")[1]  # the days offered start tomorrow
+    # The slot is kept: only the day is asked again.
+    assert send(chat, "Tomorrow", now=NINE_PM).startswith(text("confirm_intro", "en"))
+
+
+def test_an_unserviceable_pincode_is_refused_and_asked_again(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms, reason="ADDRESS_ISSUE")
+    reply = send(chat, "Flat 12, Lake View Apartments, Sector 4, near City Hospital, pincode 999999")
+    assert reply == text("not_serviceable", "en", pincode="999999") + "\n" + text("ask_pincode", "en")
+    assert posts(tms) == []
+    assert send(chat, "411014").startswith(text("confirm_intro", "en"))
+    send(chat, "Yes")
+    assert tms["shipments"][awb]["address"]["pincode"] == "411014"
+
+
+def test_a_sunday_refused_by_the_tms_asks_for_another_day(tms: dict[str, Any]) -> None:
+    # Our own check stops a Sunday first. This covers the TMS calendar disagreeing with ours.
+    chat, _, _ = open_chat(tms)
+    convo = db.get_conversation(chat)
+    outcome = {"action": "reattempt", "date": "2026-12-27", "slot": "evening"}
+    convo["draft"] = [outcome]
+    reply = conversation.rejected(convo, outcome, "SUNDAY", "en", NOW)
+    assert reply[0] == text("day_sunday", "en") and outcome["date"] is None
+    assert convo["state"] != "HUMAN"
+
+
+def test_a_five_digit_pincode_is_asked_again(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms, reason="ADDRESS_ISSUE")
+    reply = send(chat, "Address galat hai. House 7, 3rd Cross, Gandhi Nagar, Post Office ke paas, pin 41101")
+    assert reply.startswith(text("bad_pincode", "hinglish", pincode="41101"))
+    assert send(chat, "Sorry, 411014 hai").startswith(text("confirm_intro", "hinglish"))
+
+
+def test_an_unclear_address_is_asked_one_part_at_a_time(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms, reason="ADDRESS_ISSUE")
+    assert send(chat, "B-204, Lake View") == text("ask_landmark", "en")
+    assert send(chat, "Hanuman mandir") == text("ask_pincode", "en")
+    assert "Hanuman mandir" in send(chat, "411014")
+    send(chat, "Yes")
+    assert tms["shipments"][awb]["address"] == {"line1": "B-204, Lake View", "landmark": "Hanuman mandir", "city": "Pune", "pincode": "411014"}
+
+
+def test_no_landmark_is_an_answer(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms, reason="ADDRESS_ISSUE")
+    send(chat, "B-204, Lake View")
+    send(chat, "No")
+    assert send(chat, "411014") == "\n".join(
+        [text("confirm_intro", "en"), "- " + text("item_address_no_landmark", "en", line1="B-204, Lake View", pincode="411014"), text("confirm_ask", "en")]
+    )
+
+
+# ==========================================
+# 5. PROMISES, OFF TOPIC, HANDOVER
+# ==========================================
+def test_a_discount_request_gets_no_promise_and_a_choice_of_reattempt_or_return(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms, reason="CUSTOMER_REFUSED")
+    reply = send(chat, "Thoda discount milega to le lunga")
+    assert not safety.contains_promise(reply)
+    assert reply == text("no_promise", "hinglish") + "\n" + text("ask_choice_refused", "hinglish")
+    assert posts(tms) == []
+    assert "- " + text("item_rto", "hinglish") in send(chat, "Nahi, wapas bhej do")
+
+
+def test_off_topic_is_steered_back_to_the_delivery(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    reply = send(chat, "Who won the cricket match?")
+    assert reply.startswith(text("off_topic", "en", brand="boAt")) and "Which day and time" in reply
+
+
+def test_asking_for_a_person_hands_over_and_the_bot_goes_quiet(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    assert send(chat, "I want to talk to a human") == text("handover", "en")
+    assert send(chat, "Hello?") == "" and state(chat) == "HUMAN"
+
+
+def test_no_to_a_refused_order_means_return_it(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms, reason="CUSTOMER_REFUSED")
+    assert "- " + text("item_rto", "en") in send(chat, "No")
+    send(chat, "Yes")
+    assert tms["shipments"][awb]["status"] == "RTO_CONFIRMED"
+
+
+def test_yes_to_a_refused_order_asks_for_a_day(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms, reason="CUSTOMER_REFUSED")
+    assert send(chat, "Yes").startswith("Which day and time suit you?")
+
+
+# ==========================================
+# 6. OPENING, LANGUAGE AND STOP ACROSS ORDERS
+# ==========================================
+def test_the_opening_follows_the_reason_and_the_language_hint(tms: dict[str, Any]) -> None:
+    _, _, opening = open_chat(tms, reason="ADDRESS_ISSUE", language="hi")
+    assert len(opening) == 1 and "पूरा पता" in opening[0]
+
+
+def test_with_no_hint_open_in_english_and_the_city_language(tms: dict[str, Any]) -> None:
+    _, _, chennai = open_chat(tms, city="Chennai")
+    _, _, bengaluru = open_chat(tms, city="Bengaluru")
+    assert len(chennai) == 2 and chennai[0].startswith("Hi Test Customer,") and chennai[1].startswith("வணக்கம்")
+    assert len(bengaluru) == 1
+
+
+def test_opening_twice_sends_it_once(tms: dict[str, Any]) -> None:
+    chat, awb, opening = open_chat(tms)
+    again = conversation.start_for_eval(awb, KEY, NOW)
+    assert again["conversation_id"] == chat and again["messages"] == opening
+    assert len(db.get_messages(chat)) == len(opening) == 2  # English and Hinglish, for Pune
+
+
+def test_replies_follow_the_language_the_customer_writes_in(tms: dict[str, Any]) -> None:
+    chat, _, opening = open_chat(tms, language="hi")
+    assert opening[0].startswith("नमस्ते")
+    assert send(chat, "Tomorrow evening please").startswith("Please confirm:")
+
+
+def test_stop_covers_the_customers_other_orders_too(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    send(chat, "STOP")
+    # Another NDR for the same phone, under the same key: nothing is sent.
+    phone = db.get_conversation(chat)["phone"]
+    ndr = fake_tms.add_ndr(tms)
+    ndr["customer"]["phone"] = phone
+    started = conversation.start_for_eval(ndr["awb"], KEY, NOW)
+    assert started["messages"] == [] and state(started["conversation_id"]) == "OPTED_OUT"
+
+
+def test_stop_under_another_key_does_not_silence_this_one(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    send(chat, "STOP")
+    phone = db.get_conversation(chat)["phone"]
+    ndr = fake_tms.add_ndr(tms)
+    ndr["customer"]["phone"] = phone
+    assert conversation.start_for_eval(ndr["awb"], "test-key-B", NOW)["messages"] != []
+
+
+# ==========================================
+# 7. GEMINI: NEVER FOR ADDRESSES, COST RECORDED
+# ==========================================
+def test_answers_to_address_questions_never_reach_gemini(tms: dict[str, Any], fake_gemini: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms, reason="ADDRESS_ISSUE")
+    send(chat, "B-204, Lake View")
+    send(chat, "Hanuman mandir")
+    send(chat, "411014")
+    assert fake_gemini["sent"] == []
+
+
+def test_a_gemini_call_is_recorded_with_its_cost(tms: dict[str, Any], fake_gemini: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    fake_gemini["answer"] = '{"intent": "reschedule", "day": null, "slot": "evening", "language": "en"}'
+    chat, _, _ = open_chat(tms)
+    assert send(chat, "Can the delivery boy come when my brother is around?").startswith("Which day?")
+    with db.connection() as conn:
+        call = conn.execute("SELECT model, input_tokens, output_tokens, cost_usd FROM llm_calls").fetchone()
+    assert (call["model"], call["input_tokens"], call["output_tokens"]) == ("gemini-3.1-flash-lite", 410, 25)
+    assert float(call["cost_usd"]) == pytest.approx((410 * 0.25 + 25 * 1.50) / 1_000_000)

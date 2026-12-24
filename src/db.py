@@ -134,6 +134,14 @@ def save_shipments(tenant_id: int, ndrs: list[dict[str, Any]]) -> int:
         return cur.rowcount
 
 
+def shipment_id_for(tenant_id: int, ndr_id: str) -> int:
+    with connection() as conn:
+        row = conn.execute("SELECT id FROM shipments WHERE tenant_id = %s AND ndr_id = %s", (tenant_id, ndr_id)).fetchone()
+    if row is None:
+        raise RuntimeError(f"No shipment for NDR {ndr_id}.")
+    return row["id"]
+
+
 def start_conversation(shipment_id: int) -> int:
     """The conversation for this shipment, created with a long random chat token if there is none."""
     with connection() as conn:
@@ -149,8 +157,105 @@ def start_conversation(shipment_id: int) -> int:
     return row["id"]
 
 
+def get_conversation(conversation_id: int) -> dict[str, Any] | None:
+    """The conversation with what it needs from its shipment. raw is the NDR as the TMS sent it."""
+    with connection() as conn:
+        return conn.execute(
+            "SELECT c.id, c.state, c.language, c.draft, c.asking, s.id AS shipment_id, s.tenant_id, s.awb,"
+            " s.reason, s.brand, s.phone, s.language AS language_hint, s.raw"
+            " FROM conversations c JOIN shipments s ON s.id = c.shipment_id WHERE c.id = %s",
+            (conversation_id,),
+        ).fetchone()
+
+
+def save_conversation(convo: dict[str, Any]) -> None:
+    """Save where the conversation is. A change of state is added to our timeline as well."""
+    with connection() as conn:
+        # The CTE reads the row before the update, so old.state is the state being left.
+        row = conn.execute(
+            "WITH old AS (SELECT state FROM conversations WHERE id = %s)"
+            " UPDATE conversations c SET state = %s, language = %s, draft = %s, asking = %s, updated_at = now()"
+            " FROM old WHERE c.id = %s RETURNING old.state AS old_state, c.shipment_id",
+            (convo["id"], convo["state"], convo["language"], Jsonb(convo["draft"]), convo["asking"], convo["id"]),
+        ).fetchone()
+        if row["old_state"] != convo["state"]:
+            add_timeline_event(conn, row["shipment_id"], "STATE_CHANGED", {"from": row["old_state"], "to": convo["state"]})
+
+
+def next_decision(conversation_id: int) -> int:
+    """A new summary is a new decision, so its writes get new idempotency keys."""
+    with connection() as conn:
+        row = conn.execute(
+            "UPDATE conversations SET decision_number = decision_number + 1 WHERE id = %s RETURNING decision_number",
+            (conversation_id,),
+        ).fetchone()
+    return row["decision_number"]
+
+
+def save_message(conversation_id: int, sender: str, text: str) -> None:
+    with connection() as conn:
+        conn.execute(
+            "INSERT INTO messages (conversation_id, sender, text) VALUES (%s, %s, %s)", (conversation_id, sender, text)
+        )
+
+
+def get_messages(conversation_id: int) -> list[dict[str, Any]]:
+    with connection() as conn:
+        return conn.execute(
+            "SELECT sender, text, sent_at FROM messages WHERE conversation_id = %s ORDER BY id", (conversation_id,)
+        ).fetchall()
+
+
+def confirmed_actions(conversation_id: int) -> set[str]:
+    """The kinds of TMS write this conversation has had confirmed, e.g. {"address", "reattempt"}."""
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT action FROM tms_writes WHERE conversation_id = %s AND status = 'CONFIRMED'", (conversation_id,)
+        ).fetchall()
+    return {row["action"] for row in rows}
+
+
+def last_confirmed_payload(conversation_id: int, action: str) -> dict[str, Any] | None:
+    """What the TMS last confirmed for this action in this conversation, e.g. the booked date and slot."""
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT payload FROM tms_writes WHERE conversation_id = %s AND action = %s AND status = 'CONFIRMED'"
+            " ORDER BY id DESC LIMIT 1",
+            (conversation_id, action),
+        ).fetchone()
+    return row["payload"] if row else None
+
+
 # ==========================================
-# 5. TMS WRITES
+# 5. OPT-OUTS AND LLM COST
+# ==========================================
+def save_opt_out(tenant_id: int, phone: str) -> None:
+    """By tenant and phone, not by AWB: STOP covers every shipment of this customer (tms_notes.md Q8)."""
+    with connection() as conn:
+        conn.execute(
+            "INSERT INTO opt_outs (tenant_id, phone) VALUES (%s, %s) ON CONFLICT (tenant_id, phone) DO NOTHING",
+            (tenant_id, phone),
+        )
+
+
+def is_opted_out(tenant_id: int, phone: str) -> bool:
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM opt_outs WHERE tenant_id = %s AND phone = %s) AS out", (tenant_id, phone)
+        ).fetchone()
+    return row["out"]
+
+
+def save_llm_call(conversation_id: int, model: str, input_tokens: int, output_tokens: int, cost_usd: float) -> None:
+    with connection() as conn:
+        conn.execute(
+            "INSERT INTO llm_calls (conversation_id, model, input_tokens, output_tokens, cost_usd) VALUES (%s, %s, %s, %s, %s)",
+            (conversation_id, model, input_tokens, output_tokens, cost_usd),
+        )
+
+
+# ==========================================
+# 6. TMS WRITES
 # ==========================================
 def get_write_context(conversation_id: int) -> dict[str, Any]:
     """What a new write needs: tenant, shipment, AWB and the current decision number."""
@@ -246,7 +351,7 @@ def pending_writes(min_age_seconds: int) -> list[dict[str, Any]]:
 
 
 # ==========================================
-# 6. TIMELINE
+# 7. TIMELINE
 # ==========================================
 def add_timeline_event(
     conn: psycopg.Connection, shipment_id: int, event_type: str, details: dict[str, Any]

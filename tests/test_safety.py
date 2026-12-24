@@ -106,6 +106,44 @@ def test_the_log_filter_masks_numbers() -> None:
     assert "only one" in records[1].getMessage()
 
 
+def test_the_log_filter_masks_tracebacks_too() -> None:
+    records: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = records.append  # type: ignore[method-assign]
+    handler.addFilter(safety.mask_log_record)
+    log = logging.getLogger("test_the_log_filter_masks_tracebacks")
+    log.addHandler(handler)
+    log.propagate = False
+    try:
+        try:
+            raise ValueError("duplicate key: Key (phone)=(9876543210) already exists")
+        except ValueError:
+            log.exception("Saving failed")
+    finally:
+        log.removeHandler(handler)
+    formatted = logging.Formatter().format(records[0])
+    assert "Saving failed" in formatted and "9876543210" not in formatted and "<phone>" in formatted
+
+
+def test_uvicorn_can_still_format_an_access_line_after_the_filter() -> None:
+    # Bug seen in a local run: the filter set record.args to None, and uvicorn's access formatter
+    # unpacks record.args, so every request printed a "Logging error" traceback.
+    from uvicorn.logging import AccessFormatter
+
+    args = ("127.0.0.1:52344", "GET", "/api/x?phone=9876543210", "1.1", 200)
+    record = logging.makeLogRecord({"name": "uvicorn.access", "levelno": logging.INFO, "levelname": "INFO",
+                                    "msg": '%s - "%s %s HTTP/%s" %d', "args": args})
+    assert safety.mask_log_record(record)
+    line = AccessFormatter(use_colors=False).format(record)
+    assert '"GET /api/x?phone=<phone> HTTP/1.1" 200' in line and "9876543210" not in line
+
+
+def test_a_number_argument_is_masked_too() -> None:
+    record = logging.makeLogRecord({"msg": "Customer %d called", "args": (9876543210,)})
+    safety.mask_log_record(record)
+    assert record.getMessage() == "Customer <phone> called"
+
+
 # ==========================================
 # 4. PROMISE GUARD
 # ==========================================

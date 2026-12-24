@@ -60,3 +60,11 @@ def test_without_a_build_pages_are_404(tmp_path: Path, monkeypatch: pytest.Monke
 
     assert client.get("/ops").status_code == 404
     assert client.get("/health").status_code == 200
+
+
+def test_startup_names_every_missing_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(src.main, "load_dotenv", lambda path: None)  # the real .env must not fill them in
+    for name in src.main.REQUIRED_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(RuntimeError, match="DATABASE_URL, KEY_ENCRYPTION_SECRET, TMS_BASE_URL, OPS_CONTACT"):
+        src.main.start_app()

@@ -41,12 +41,15 @@ CREATE TABLE IF NOT EXISTS conversations (
                         'OPTED_OUT', 'CLOSED', 'HUMAN')),
     language        text,
     draft           jsonb NOT NULL DEFAULT '[]',   -- outcomes agreed so far, in write order
-    decision_number integer NOT NULL DEFAULT 1,    -- goes up on a real change of mind
+    asking          text,                          -- what the bot asked last, e.g. day_slot or pincode
+    decision_number integer NOT NULL DEFAULT 1,    -- goes up with every summary shown
     remind_at       timestamptz,
     token           text NOT NULL UNIQUE,          -- the /chat/:token link
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
+-- For databases created before Phase 4, which had no asking column.
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS asking text;
 
 CREATE TABLE IF NOT EXISTS messages (
     id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

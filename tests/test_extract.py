@@ -33,6 +33,23 @@ def test_stop_and_abuse_come_before_everything(text: str, intent: str) -> None:
     assert extract.understand(text)["intent"] == intent
 
 
+@pytest.mark.parametrize("text", ["I want to talk to a human", "Kisi se baat karni hai", "किसी से बात करवाइए", "யாரிடமாவது பேச வேண்டும்"])
+def test_asking_for_a_person_is_found_locally(fake_gemini: dict[str, Any], text: str) -> None:
+    assert extract.understand(text)["intent"] == "asks_human"
+    assert fake_gemini["sent"] == []
+
+
+def test_allow_llm_false_keeps_the_text_from_gemini(fake_gemini: dict[str, Any]) -> None:
+    # "B-204, Lake View" has no address word, but it answers our address question.
+    assert extract.understand("B-204, Lake View", allow_llm=False)["source"] == "keywords"
+    assert fake_gemini["sent"] == []
+
+
+def test_cost_of_a_gemini_call() -> None:
+    assert extract.cost_usd("gemini-3.1-flash-lite", 1_000_000, 1_000_000) == pytest.approx(1.75)
+    assert extract.cost_usd("some-new-model", 1000, 1000) == 0.0
+
+
 def test_an_address_is_settled_locally() -> None:
     found = extract.understand("The address is wrong. Flat 9, Rose Villa, MG Road, near Bus Stand, pin 560001")
     assert (found["intent"], found["line1"], found["landmark"], found["pincode"]) == ("fix_address", "Flat 9, Rose Villa, MG Road", "Bus Stand", "560001")
