@@ -8,7 +8,8 @@ a clear yes to that summary.
 
 The background job (jobs.py) calls start_proactive(), remind() and resume_writing(). The ops console
 calls take_over(), desk_message(), desk_booking() and hand_back(). They all take the same lock as a
-customer message, so the job, the desk and the chat never work on one conversation at once.
+customer message, so the job, the desk and the chat never work on one conversation at once. The
+customer's chat screen shows chat_view() and sends each message, typed or tapped, to handle_message().
 """
 
 # ==========================================
@@ -16,6 +17,7 @@ customer message, so the job, the desk and the chat never work on one conversati
 # ==========================================
 import logging
 import os
+import secrets
 import threading
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, TypedDict
@@ -48,6 +50,10 @@ CASH_WORDS = ("cash", "nakad", "naqad", "नकद", "कैश", "பணம்"
 DAY_PROBLEMS = {"PAST": "day_past", "TOO_FAR": "day_too_far", "SUNDAY": "day_sunday", "NO_SLOT_LEFT": "no_slot_left"}
 RTO_REASON = "Customer declined the delivery in chat"
 DESK_RTO_REASON = "Marked for return by the NDR desk"
+DEMO_CUSTOMER = "Test Customer"
+# Questions the customer can answer with a yes or a no button.
+YES_NO_ASKS = ("confirm", "choice_cod", "choice_refused")
+CHAT_LABELS = ("chat_placeholder", "chat_send", "chat_not_sent", "chat_team")  # the chat screen's own words
 
 # One lock per conversation, so two messages for one chat are handled one after the other: a second
 # "yes" sees the booking the first one made. The lock is in memory because the app runs one process
@@ -96,6 +102,20 @@ def start_for_eval(awb: str, tms_api_key: str, now: datetime | None = None) -> E
     db.save_shipments(tenant_id, [ndr])
     conversation_id = db.start_conversation(db.shipment_id_for(tenant_id, ndr["ndr_id"]))
     return EvalStart(conversation_id=conversation_id, messages=open_conversation(conversation_id, now), error=None)
+
+
+def start_demo(reason: str, language: str, now: datetime | None = None) -> EvalStart:
+    """For the console's demo button: a new sandbox NDR, opened like an eval conversation, so a
+    person can play the customer at /chat/:token. Each demo gets a fresh sandbox tenant, because
+    every sandbox NDR has the same phone number (tms_notes.md) and opt-outs go by phone: on a shared
+    key, one STOP would silence every later demo."""
+    try:
+        api_key = tms_client.create_sandbox_tenant(f"ndr-demo-{secrets.token_hex(4)}")
+        ndr = tms_client.create_sandbox_ndr(api_key, reason, language, DEMO_CUSTOMER)
+    except RuntimeError as error:
+        log.warning("Demo: could not create a sandbox NDR: %s", error)
+        return EvalStart(conversation_id=None, messages=[], error="TMS_UNAVAILABLE")
+    return start_for_eval(ndr["awb"], api_key, now)
 
 
 def start_proactive(shipment_id: int, now: datetime | None = None) -> list[str]:
@@ -656,7 +676,50 @@ def reminder_wait() -> timedelta:
 
 
 # ==========================================
-# 9. THE NDR DESK: TAKEOVER, REPLIES AND BOOKINGS
+# 9. THE CUSTOMER'S CHAT SCREEN
+# ==========================================
+def chat_view(conversation_id: int, now: datetime | None = None) -> dict[str, Any]:
+    """What /chat/:token shows: the messages, and buttons for the answers the bot expects next.
+    Worked out here, so the screen only displays. Nothing from the NDR is in it."""
+    now = now or utc_now()
+    convo = db.get_conversation(conversation_id)
+    lang = chat_language(convo)
+    return {
+        "brand": convo["brand"],
+        "language": lang,
+        "labels": {key: say(key, lang) for key in CHAT_LABELS},
+        "messages": db.get_messages(conversation_id),
+        "quick_replies": quick_replies(convo, now),
+    }
+
+
+def chat_language(convo: dict[str, Any]) -> str:
+    """The customer's language once known, else the first language we opened in."""
+    return convo["language"] or opening_languages(convo)[0]
+
+
+def quick_replies(convo: dict[str, Any], now: datetime) -> list[str]:
+    """Yes and no, the days we can book, or the slots still open that day, in the chat's language.
+    A button sends its label as an ordinary message, and every label is one the local rules read,
+    so a tap never needs Gemini (tests/test_chat.py)."""
+    if convo["state"] not in ("OPENED", "COLLECTING", "CONFIRMING"):
+        return []
+    lang = chat_language(convo)
+    asking = convo["asking"]
+    if asking in YES_NO_ASKS:
+        return [say("button_yes", lang), say("button_no", lang)]
+    if asking == "landmark":
+        return [say("button_no", lang)]  # "If there is none, write NO"
+    if asking in ("day_slot", "day"):
+        return [replies.day_button(day, now, lang) for day in parsing.bookable_days(now)]
+    reattempt = next((outcome for outcome in convo["draft"] if outcome["action"] == "reattempt"), None)
+    if asking == "slot" and reattempt and reattempt["date"]:
+        return [replies.slot_button(slot, lang) for slot in parsing.open_slots(date.fromisoformat(reattempt["date"]), now)]
+    return []
+
+
+# ==========================================
+# 10. THE NDR DESK: TAKEOVER, REPLIES AND BOOKINGS
 # ==========================================
 def desk_view(conversation_id: int, now: datetime | None = None) -> dict[str, Any] | None:
     """One conversation for the ops console, with what the desk may do next and the days it may
@@ -671,6 +734,7 @@ def desk_view(conversation_id: int, now: datetime | None = None) -> dict[str, An
     convo["opted_out"] = convo["opted_out"] or convo["state"] == "OPTED_OUT"
     convo["taken_over"] = taken
     convo["needs_human"] = convo["state"] == "HUMAN" and not taken and not convo["opted_out"]
+    convo["chat_path"] = f"/chat/{convo.pop('token')}"  # the customer's link, as it would be sent to them
     convo["write_pending"] = any(write["status"] == "PENDING" for write in convo["writes"])
     convo["can_take_over"] = not convo["opted_out"] and not taken
     # A confirmed RTO is final, so after one the desk books nothing more either.
@@ -842,7 +906,7 @@ def prepaid_possible(raw: dict[str, Any], confirmed: set[str]) -> bool:
 
 
 # ==========================================
-# 10. HELPERS
+# 11. HELPERS
 # ==========================================
 def say(key: str, lang: str, **values: str) -> str:
     return replies.render(key, lang, **values)

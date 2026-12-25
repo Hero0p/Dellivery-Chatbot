@@ -193,6 +193,9 @@ def local_intent(text: str, found: Understanding) -> str | None:
     # "Ghar pe nahi tha, parso subah" names a day and a slot: a reschedule, not a refusal.
     if found["day"] and found["slot"] and not parsing.has_any(parsing.normalise(text), REFUSE_PHRASES):
         return Intent.RESCHEDULE.value
+    # "Tomorrow" or "शाम" alone, as typed or from a chat button, answers our question.
+    if parsing.is_bare_day_or_slot(text):
+        return Intent.RESCHEDULE.value
     if parsing.is_bare_yes(text):
         return Intent.CONFIRM.value
     if parsing.is_bare_no(text):

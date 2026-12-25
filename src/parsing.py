@@ -100,6 +100,18 @@ def find_slot(text: str) -> str | None:
     return None
 
 
+def is_bare_day_or_slot(text: str) -> bool:
+    """A message that only names a day or a slot, such as "Tomorrow", "kal shaam" or a chat button."""
+    rest = normalise(text)
+    phrases = [phrase for _, day in DAY_WORDS for phrase in day]
+    phrases += [phrase for group in (*WEEKDAY_WORDS.values(), *SLOT_WORDS.values()) for phrase in group]
+    for phrase in phrases:
+        # A Tamil phrase is a stem, so it takes its ending with it: காலையில்.
+        ending = r"\S*" if is_tamil(phrase) else ""
+        rest = re.sub(rf" {re.escape(phrase)}{ending}(?= )", " ", rest)
+    return rest != normalise(text) and all(token in FILLER_WORDS for token in rest.split())
+
+
 # ==========================================
 # 4. DATE RULES
 # ==========================================

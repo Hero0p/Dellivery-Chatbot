@@ -88,3 +88,23 @@ def format_days(days: list[date], now: datetime, language: str) -> str:
 
 def format_slots(slots: list[str], language: str) -> str:
     return join_or([slot_name(slot, language) for slot in slots], language)
+
+
+# ==========================================
+# 4. CHAT BUTTONS
+# ==========================================
+# A button sends its label as the customer's message, so each label is a word parsing.py reads back.
+def day_button(day: date, now: datetime, language: str) -> str:
+    """"Tomorrow", "Kal", "गुरुवार": today and tomorrow by name, later days by weekday."""
+    today = now.astimezone(parsing.IST).date()
+    vocab = words(language)
+    relative = {today: vocab["today"], today + timedelta(days=1): vocab["tomorrow"]}.get(day)
+    return capitalise(relative or vocab["weekday_names"][day.weekday()])
+
+
+def slot_button(slot: str, language: str) -> str:
+    return capitalise(slot_name(slot, language))
+
+
+def capitalise(text: str) -> str:
+    return text[:1].upper() + text[1:]

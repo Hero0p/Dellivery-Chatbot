@@ -16,7 +16,7 @@ import {
   writeStatus,
   writeSummary,
 } from "./labels.js";
-import { Badge, Notice, Panel } from "./ui.jsx";
+import { Badge, Notice, Panel, SECONDARY } from "./ui.jsx";
 
 export default function ConversationView({ id }) {
   const { data, error, refresh } = usePolling(() => api(`/api/ops/conversations/${id}`), String(id));
@@ -37,10 +37,13 @@ export default function ConversationView({ id }) {
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="text-xl font-semibold">{data.awb}</h1>
         <Badge {...conversationStatus(data)} />
-        {!data.proactive && <Badge label="Eval" tone="ended" />}
+        {!data.proactive && <Badge label="Test" tone="ended" />}
         <span className="text-sm text-slate-600">
           {data.brand} · {REASONS[data.reason] || data.reason} · {LANGUAGES[data.language] || "Language not known yet"}
         </span>
+        <a href={data.chat_path} target="_blank" rel="noreferrer" className={`${SECONDARY} ml-auto`}>
+          Open the customer&rsquo;s chat ↗
+        </a>
       </div>
       {error && <Notice tone="warn">Could not refresh: {error.message} Trying again…</Notice>}
 
@@ -69,19 +72,22 @@ function BackLink() {
 
 function Chat({ messages }) {
   const box = useRef(null);
+  // Follow new messages, unless the desk has scrolled up to read. Noted on scroll, before new
+  // messages make the box taller, so a poll that brings several at once still follows them.
+  const following = useRef(true);
   const count = messages.length;
-  // Follow new messages, unless the desk has scrolled up to read.
   useEffect(() => {
-    const el = box.current;
-    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
+    if (following.current && box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [count]);
-  useEffect(() => {
-    if (box.current) box.current.scrollTop = box.current.scrollHeight;
-  }, []);
+
+  function noteScroll(event) {
+    const el = event.currentTarget;
+    following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }
 
   return (
     <Panel title="Chat">
-      <div ref={box} className="-m-4 max-h-[60vh] space-y-3 overflow-y-auto p-4">
+      <div ref={box} onScroll={noteScroll} className="-m-4 max-h-[60vh] space-y-3 overflow-y-auto p-4">
         {messages.length === 0 && <p className="text-sm text-slate-500">No messages yet.</p>}
         {messages.map((message) => (
           <Message key={message.id} message={message} />

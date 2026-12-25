@@ -1,10 +1,11 @@
 // The list: metrics on top, then filters, then conversations with "needs human" first.
 // Filters live in the address bar, so a reload or the back button keeps them.
+import { useState } from "react";
 import { api, usePolling } from "../api.js";
 import { Link, navigate } from "../router.js";
 import { LANGUAGES, REASONS, SENDERS, STATUS_FILTERS, conversationStatus, formatTime } from "./labels.js";
 import Metrics from "./Metrics.jsx";
-import { Badge, FIELD, Notice, SECONDARY } from "./ui.jsx";
+import { Badge, FIELD, Notice, PRIMARY, SECONDARY } from "./ui.jsx";
 
 const FILTERS = [
   { name: "status", label: "Status", options: () => STATUS_FILTERS },
@@ -37,6 +38,7 @@ export default function ConversationList({ search }) {
       <h1 className="text-xl font-semibold">Conversations</h1>
 
       <Metrics metrics={metrics.data} />
+      <DemoShipment />
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {FILTERS.map((filter) => (
@@ -81,6 +83,64 @@ export default function ConversationList({ search }) {
   );
 }
 
+// A new sandbox NDR on its own test key, opened as a chat. Its page links to the customer's chat.
+function DemoShipment() {
+  const [reason, setReason] = useState("CUSTOMER_NOT_REACHABLE");
+  const [language, setLanguage] = useState("en");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(null);
+
+  async function create() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      const { conversation_id } = await api("/api/ops/demo", { method: "POST", body: { reason, language } });
+      navigate(`/ops/c/${conversation_id}`);
+    } catch (failure) {
+      setProblem(failure.message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="rounded-xl bg-white ring-1 ring-slate-200">
+      <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-slate-900">Demo: create a test shipment</summary>
+      <div className="space-y-3 border-t border-slate-100 p-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="space-y-1">
+            <span className="text-xs font-medium text-slate-600">Reason</span>
+            <select value={reason} onChange={(event) => setReason(event.target.value)} className={FIELD}>
+              {Object.entries(REASONS).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs font-medium text-slate-600">Language</span>
+            <select value={language} onChange={(event) => setLanguage(event.target.value)} className={FIELD}>
+              {Object.entries(LANGUAGES).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" onClick={create} disabled={busy} className={PRIMARY}>
+            {busy ? "Creating…" : "Create and open"}
+          </button>
+        </div>
+        <p className="text-xs text-slate-500">
+          Makes a new NDR in the TMS sandbox, on a test key of its own, and sends the opening message. Its page has the link to the
+          customer&rsquo;s chat: open it on a phone to play the customer.
+        </p>
+        {problem && <Notice tone="error">{problem}</Notice>}
+      </div>
+    </details>
+  );
+}
+
 function ConversationRow({ row }) {
   const status = conversationStatus(row);
   return (
@@ -93,7 +153,7 @@ function ConversationRow({ row }) {
           <span className="font-medium text-slate-900">{row.awb}</span>
           <span className="text-sm text-slate-500">{row.brand}</span>
           <Badge {...status} />
-          {!row.proactive && <Badge label="Eval" tone="ended" />}
+          {!row.proactive && <Badge label="Test" tone="ended" />}
           <span className="ml-auto text-xs text-slate-500">{formatTime(row.last_activity)}</span>
         </div>
         <div className="mt-1 flex flex-wrap gap-x-3 text-sm text-slate-600">

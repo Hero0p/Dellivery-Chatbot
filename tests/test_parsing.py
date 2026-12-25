@@ -48,6 +48,16 @@ def test_a_weekday_means_the_next_one() -> None:
     assert parsing.resolve_day("tuesday", TUESDAY_10AM_IST) == date(2026, 12, 29)
 
 
+@pytest.mark.parametrize("text", ["Tomorrow", "Kal shaam", "Day after tomorrow", "परसों", "நாளை மறுநாள்", "காலையில்", "Thursday please", "வியாழன்"])
+def test_a_bare_day_or_slot(text: str) -> None:
+    assert parsing.is_bare_day_or_slot(text)
+
+
+@pytest.mark.parametrize("text", ["Not tomorrow", "kal nahi", "Tomorrow is my birthday?", "kal subah 10 baje", "ok", "Flat 12, Monday Road"])
+def test_more_than_a_day_or_slot_is_not_bare(text: str) -> None:
+    assert not parsing.is_bare_day_or_slot(text)
+
+
 def test_no_day_word_finds_nothing() -> None:
     assert parsing.find_day("I was not at home") is None
     assert parsing.find_slot("I was not at home") is None

@@ -1,1 +1,12 @@
 @import "tailwindcss";
+/* Devanagari and Tamil, served with the app. Each file has a unicode-range, so a page fetches one
+   only when it shows that script. */
+@import "@fontsource/noto-sans-devanagari/400.css";
+@import "@fontsource/noto-sans-tamil/400.css";
+
+@theme {
+  /* The device's own font for Latin text, then Noto for Devanagari and Tamil, ahead of the generic
+     sans-serif, so every phone and laptop shows them the same way. */
+  --font-sans: ui-sans-serif, system-ui, "Noto Sans Devanagari", "Noto Sans Tamil", sans-serif, "Apple Color Emoji",
+    "Segoe UI Emoji";
+}

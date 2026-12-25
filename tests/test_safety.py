@@ -138,6 +138,19 @@ def test_uvicorn_can_still_format_an_access_line_after_the_filter() -> None:
     assert '"GET /api/x?phone=<phone> HTTP/1.1" 200' in line and "9876543210" not in line
 
 
+def test_a_chat_link_token_never_reaches_the_logs() -> None:
+    # Seen in a local run: uvicorn's access line held the token, and the token opens the customer's chat.
+    from uvicorn.logging import AccessFormatter
+
+    token = "made-up-token_0123456789abcdefghijABCDEFGHIJ"
+    args = ("127.0.0.1:52344", "POST", f"/api/chat/{token}/messages", "1.1", 200)
+    record = logging.makeLogRecord({"name": "uvicorn.access", "levelno": logging.INFO, "levelname": "INFO",
+                                    "msg": '%s - "%s %s HTTP/%s" %d', "args": args})
+    safety.mask_log_record(record)
+    line = AccessFormatter(use_colors=False).format(record)
+    assert '"POST /api/chat/<token>/messages HTTP/1.1" 200' in line and token not in line
+
+
 def test_a_number_argument_is_masked_too() -> None:
     record = logging.makeLogRecord({"msg": "Customer %d called", "args": (9876543210,)})
     safety.mask_log_record(record)

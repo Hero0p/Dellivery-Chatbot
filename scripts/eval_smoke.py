@@ -78,29 +78,18 @@ def cases(today: date) -> list[Case]:
 # 2. THE TMS SIDE
 # ==========================================
 def new_sandbox_key() -> str:
-    """A fresh tenant, so this run starts from the seeded data and nothing else.
-    This call takes no key (tms_notes), so it goes around tms_client, which always sends one."""
-    body = {"name": f"eval-smoke-{uuid.uuid4().hex[:8]}"}
-    response = None
-    for attempt in range(1, tms_client.MAX_TRIES + 1):
-        try:
-            response = tms_client.http_client().post("/v1/sandbox/tenants", json=body)
-        except httpx.TransportError:
-            response = None
-        if response is not None and response.status_code < 500:
-            break
-        time.sleep(tms_client.backoff_seconds(attempt))
-    if response is None or response.status_code != 201:
-        sys.exit(f"Could not create a sandbox tenant: {response.status_code if response else 'no response'}")
-    return response.json()["api_key"]
+    """A fresh tenant, so this run starts from the seeded data and nothing else."""
+    try:
+        return tms_client.create_sandbox_tenant(f"eval-smoke-{uuid.uuid4().hex[:8]}")
+    except RuntimeError as error:
+        sys.exit(f"Could not create a sandbox tenant: {error}")
 
 
 def new_ndr(api_key: str, case: Case) -> dict[str, Any]:
-    body = {"reason_code": case["reason"], "language": case["language"], "customer_name": "Test Customer"}
-    reply = tms_client.request(api_key, "POST", "/v1/sandbox/ndr", body=body)
-    if reply["status"] != 201:
-        sys.exit(f"Could not create a sandbox NDR: {reply['status']} {tms_client.error_code(reply['body']) or ''}")
-    return reply["body"]
+    try:
+        return tms_client.create_sandbox_ndr(api_key, case["reason"], case["language"], "Test Customer")
+    except RuntimeError as error:
+        sys.exit(f"Could not create a sandbox NDR: {error}")
 
 
 def added_events(api_key: str, awb: str) -> tuple[dict[str, Any], list[str]]:

@@ -412,3 +412,32 @@ def finish_pending_writes(min_age_seconds: int = PENDING_MIN_AGE_SECONDS) -> lis
     """Send writes left PENDING by a lost response or a restart, with their saved keys.
     The background job calls this. Each write is confirmed at most once."""
     return [send_saved_write(write) for write in db.pending_writes(min_age_seconds)]
+
+
+# ==========================================
+# 7. SANDBOX: FOR THE DEMO BUTTON AND THE SMOKE CHECK
+# ==========================================
+def create_sandbox_tenant(name: str) -> str:
+    """A fresh sandbox tenant with its own copy of the seeded NDRs. Returns its key, which the
+    caller must not log. This call takes no key (tms_notes.md), so it goes around request()."""
+    response = None
+    for attempt in range(1, MAX_TRIES + 1):
+        try:
+            response = http_client().post("/v1/sandbox/tenants", json={"name": name})
+        except httpx.TransportError:
+            response = None
+        if response is not None and response.status_code < 500:
+            break
+        sleep(backoff_seconds(attempt))
+    if response is None or response.status_code != 201:
+        raise RuntimeError(f"TMS POST /v1/sandbox/tenants failed: {response.status_code if response else 'no response'}")
+    return response.json()["api_key"]
+
+
+def create_sandbox_ndr(api_key: str, reason: str, language: str, customer_name: str) -> dict[str, Any]:
+    """A new NDR on this sandbox key, returned whole. A retried 5xx may leave an extra one: harmless here."""
+    body = {"reason_code": reason, "language": language, "customer_name": customer_name}
+    reply = request(api_key, "POST", "/v1/sandbox/ndr", body=body)
+    if reply["status"] != 201:
+        raise RuntimeError(f"TMS POST /v1/sandbox/ndr failed: {reply['status']} {error_code(reply['body']) or ''}".strip())
+    return reply["body"]

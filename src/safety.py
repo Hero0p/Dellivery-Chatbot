@@ -12,6 +12,8 @@ EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 # Five or more digits, maybe split by single spaces or dashes: pincodes ("400 021"), landlines
 # ("080-2345 6789"), order numbers. Anything a person could be traced by. \d also matches ९ and ௯.
 LONG_NUMBER = re.compile(r"\d(?:[\s-]?\d){4,}")
+# The token in a /chat/:token link opens that customer's chat, so it is a secret too.
+CHAT_TOKEN = re.compile(r"/chat/[A-Za-z0-9_-]+")
 # A customer giving their name. A name typed in Devanagari or Tamil cannot be matched against the
 # Latin-script name from the TMS, so such text is never sent to the LLM.
 NAME_INTRO = ("my name", "name is", "mera naam", "naam hai", "naam he", "मेरा नाम", "नाम है", "என் பெயர்", "பெயர்")
@@ -98,18 +100,23 @@ def mask_for_llm(text: str, customer_name: str | None = None) -> str | None:
     return mask(text, customer_name)
 
 
+def mask_for_logs(text: str) -> str:
+    # The token first: a run of digits inside it would otherwise be masked alone, leaving the rest.
+    return mask(CHAT_TOKEN.sub("/chat/<token>", text))
+
+
 def mask_log_record(record: logging.LogRecord) -> bool:
-    """A logging filter: no phone number or long number reaches the logs, even by mistake.
-    Install it with handler.addFilter(mask_log_record). Message text itself is never logged."""
+    """A logging filter: no phone number, long number or chat token reaches the logs, even by
+    mistake. Install it with handler.addFilter(mask_log_record). Message text itself is never logged."""
     if isinstance(record.args, tuple):
         # Mask text arguments in place and keep the tuple: uvicorn's access formatter unpacks it.
-        record.args = tuple(mask(arg) if isinstance(arg, str) else arg for arg in record.args)
+        record.args = tuple(mask_for_logs(arg) if isinstance(arg, str) else arg for arg in record.args)
     try:
         message = record.getMessage()
-        masked = mask(message)
+        masked = mask_for_logs(message)
     except (TypeError, ValueError):
         # A log call with the wrong arguments must not crash the request; log its parts instead.
-        message, masked = "", mask(f"{record.msg} {record.args}")
+        message, masked = "", mask_for_logs(f"{record.msg} {record.args}")
     if masked != message:
         # Something outside the text arguments needed masking, such as a phone number passed as an int.
         record.msg, record.args = masked, None
@@ -117,7 +124,7 @@ def mask_log_record(record: logging.LogRecord) -> bool:
     if record.exc_info and not record.exc_text:
         record.exc_text = logging.Formatter().formatException(record.exc_info)
     if record.exc_text:
-        record.exc_text = mask(record.exc_text)
+        record.exc_text = mask_for_logs(record.exc_text)
     return True
 
 

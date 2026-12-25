@@ -206,6 +206,13 @@ def save_message(conversation_id: int, sender: str, text: str) -> None:
         )
 
 
+def conversation_for_token(token: str) -> int | None:
+    """The conversation behind a /chat/:token link, or None."""
+    with connection() as conn:
+        row = conn.execute("SELECT id FROM conversations WHERE token = %s", (token,)).fetchone()
+    return row["id"] if row else None
+
+
 def get_messages(conversation_id: int) -> list[dict[str, Any]]:
     with connection() as conn:
         return conn.execute(
@@ -551,7 +558,7 @@ def console_conversation(conversation_id: int) -> dict[str, Any] | None:
     with connection() as conn:
         convo = conn.execute(
             "SELECT c.id, c.state, c.language, c.draft, c.asking, c.proactive, c.remind_at, c.reminded,"
-            " c.taken_over_at, c.created_at, c.updated_at, s.id AS shipment_id, s.awb, s.brand, s.reason,"
+            " c.taken_over_at, c.token, c.created_at, c.updated_at, s.id AS shipment_id, s.awb, s.brand, s.reason,"
             f" s.language AS language_hint, s.raw, {OPTED_OUT_SQL} AS opted_out"
             " FROM conversations c JOIN shipments s ON s.id = c.shipment_id WHERE c.id = %s",
             (conversation_id,),

@@ -129,6 +129,15 @@ def route(fake: dict[str, Any], request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"pincode": pincode, "valid": valid, "serviceable": valid and pincode not in UNSERVICEABLE})
     if request.method == "POST" and (match := re.fullmatch(r"/v1/shipments/([^/]+)/([a-z-]+)", path)):
         return write(fake, request, match[1], match[2])
+    if request.method == "POST" and path == "/v1/sandbox/tenants":
+        # The fake has one set of NDRs for every key, so a new tenant only gets a new key.
+        fake["next_id"] += 1
+        return httpx.Response(201, json={"tenant_id": f"T{fake['next_id']}", "api_key": f"sandbox-key-{fake['next_id']}", "ndr_events": 0})
+    if request.method == "POST" and path == "/v1/sandbox/ndr":
+        body = json.loads(request.content or b"{}")
+        ndr = add_ndr(fake, reason=body["reason_code"], language=body["language"])
+        ndr["customer"]["name"] = body["customer_name"]
+        return httpx.Response(201, json=ndr)
     return error(404, "NOT_FOUND", "No such route")
 
 

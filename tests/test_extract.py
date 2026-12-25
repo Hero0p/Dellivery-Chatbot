@@ -55,7 +55,11 @@ def test_an_address_is_settled_locally() -> None:
     assert (found["intent"], found["line1"], found["landmark"], found["pincode"]) == ("fix_address", "Flat 9, Rose Villa, MG Road", "Bus Stand", "560001")
 
 
-@pytest.mark.parametrize(("text", "intent"), [("Yes, correct", "confirm"), ("Haan sahi hai", "confirm"), ("No", "deny"), ("I am free tomorrow evening", "reschedule")])
+@pytest.mark.parametrize(
+    ("text", "intent"),
+    [("Yes, correct", "confirm"), ("Haan sahi hai", "confirm"), ("No", "deny"), ("I am free tomorrow evening", "reschedule"),
+     ("Tomorrow", "reschedule"), ("शाम", "reschedule"), ("வியாழன்", "reschedule")],
+)
 def test_clear_messages_never_reach_gemini(fake_gemini: dict[str, Any], text: str, intent: str) -> None:
     assert extract.understand(text)["intent"] == intent
     assert fake_gemini["sent"] == []

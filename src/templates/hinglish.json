@@ -5,6 +5,7 @@
     "or": "ya",
     "slots": {"morning": "subah", "afternoon": "dopahar", "evening": "shaam"},
     "weekdays": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+    "weekday_names": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
     "months": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
   },
   "text": {
@@ -56,6 +57,12 @@
     "no_promise": "Sorry, hum is order ki keemat nahi badal sakte.",
     "off_topic": "Sorry, hum sirf aapki {brand} delivery mein madad kar sakte hain.",
     "unclear": "Sorry, hum samajh nahi paaye.",
-    "reminder": "Aapke {brand} order ke baare mein ek reminder: upar wale message ka jawab dijiye, taaki hum delivery kar sakein."
+    "reminder": "Aapke {brand} order ke baare mein ek reminder: upar wale message ka jawab dijiye, taaki hum delivery kar sakein.",
+    "button_yes": "Haan",
+    "button_no": "Nahi",
+    "chat_placeholder": "Message likhiye",
+    "chat_send": "Bhejiye",
+    "chat_not_sent": "Message nahi gaya. Connection check karke dobara bhejiye.",
+    "chat_team": "Dellivery team"
   }
 }

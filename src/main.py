@@ -106,7 +106,7 @@ class EvalStartBody(BaseModel):
     tms_api_key: str = Field(min_length=1, max_length=512)
 
 
-class EvalMessageBody(BaseModel):
+class MessageBody(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
 
@@ -133,7 +133,7 @@ def eval_start(body: EvalStartBody) -> dict[str, Any]:
 
 
 @app.post("/api/eval/conversations/{conversation_id}/messages")
-def eval_message(conversation_id: int, body: EvalMessageBody) -> dict[str, Any]:
+def eval_message(conversation_id: int, body: MessageBody) -> dict[str, Any]:
     """One customer message. Returns only after any TMS write it caused has finished."""
     require_eval_hooks()
     if db.get_conversation(conversation_id) is None:
@@ -242,6 +242,11 @@ BOOKING_RESULTS = {
 }
 
 
+class DemoBody(BaseModel):
+    reason: Literal["CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED", "ADDRESS_ISSUE", "COD_NOT_READY", "CUSTOMER_REFUSED"]
+    language: Literal["en", "hinglish", "hi", "ta"]
+
+
 class DeskMessageBody(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
 
@@ -319,6 +324,17 @@ def ops_hand_back(request: Request, conversation_id: int) -> dict[str, Any]:
     return desk_reply(conversation.hand_back(conversation_id))
 
 
+@app.post("/api/ops/demo")
+def ops_demo(request: Request, body: DemoBody) -> dict[str, Any]:
+    """Demo: a test shipment on a fresh sandbox tenant, opened as a chat. Its page in the console
+    shows the customer's chat link."""
+    require_ops(request)
+    started = conversation.start_demo(body.reason, body.language)
+    if started["error"]:
+        raise HTTPException(status_code=502, detail="Could not create a test shipment in the TMS sandbox. Try again in a minute.")
+    return {"conversation_id": started["conversation_id"]}
+
+
 @app.get("/api/ops/metrics")
 def ops_metrics(request: Request) -> dict[str, Any]:
     """The metrics as docs/plan.md defines them. A rescue is labelled "booked": the sandbox cannot
@@ -342,7 +358,33 @@ def ops_metrics(request: Request) -> dict[str, Any]:
 
 
 # ==========================================
-# 6. REACT APP
+# 6. THE CUSTOMER'S CHAT
+# ==========================================
+# Open to anyone with the link. The token is long and random, and opens only its own conversation.
+def chat_conversation(token: str) -> int:
+    conversation_id = db.conversation_for_token(token)
+    if conversation_id is None:
+        raise HTTPException(status_code=404, detail="This chat link is not valid.")
+    return conversation_id
+
+
+@app.get("/api/chat/{token}")
+def chat(token: str) -> dict[str, Any]:
+    """The messages and the buttons to show. The chat screen asks again every few seconds."""
+    return conversation.chat_view(chat_conversation(token))
+
+
+@app.post("/api/chat/{token}/messages")
+def chat_message(token: str, body: MessageBody) -> dict[str, Any]:
+    """One customer message, typed or from a button, through the same handle_message() as the eval
+    endpoint. Answers once any TMS write it caused has finished."""
+    conversation_id = chat_conversation(token)
+    conversation.handle_message(conversation_id, body.text)
+    return conversation.chat_view(conversation_id)
+
+
+# ==========================================
+# 7. REACT APP
 # ==========================================
 # Registered last, so every API route above wins over this catch-all.
 @app.get("/{path:path}", include_in_schema=False)

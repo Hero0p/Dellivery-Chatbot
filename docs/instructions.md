@@ -85,11 +85,11 @@ Expected: `Tables and role ready. The app logs in as ndr_app.` Running it again 
 pytest -q
 ```
 
-Expected: `357 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
+Expected: `393 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
 
-Without `TEST_DATABASE_URL` you get `225 passed, 132 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
+Without `TEST_DATABASE_URL` you get `247 passed, 146 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
 
-Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` is skipped too: `219 passed, 133 skipped` with no database.
+Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` is skipped too: `241 passed, 147 skipped` with no database.
 
 No test calls the real TMS or Gemini. They use the fake TMS in `tests/fake_tms.py` and the fake Gemini in `tests/conftest.py`, and any other call fails the test.
 
@@ -116,10 +116,10 @@ uvicorn src.main:app --reload
 
 Expected:
 - http://127.0.0.1:8000/health shows `{"status":"ok"}`.
-- http://127.0.0.1:8000/ and `/ops` show the ops console login (step 10). `/chat/anything` says "This chat link is not active yet." until Phase 7.
+- http://127.0.0.1:8000/ and `/ops` show the ops console login (step 10). A conversation's `/chat/<token>` link shows the customer's chat (step 11), and `/chat/anything` says "This chat link is not valid."
 - http://127.0.0.1:8000/api/anything returns `404`.
 
-Without the build, `/health` still works and the pages return `404`. The log shows `Started. Eval hooks are off. Polling is off, because TMS_API_KEY is not set` (or `on`), then `This process runs the background jobs.` Every log line, uvicorn's too, goes through the masking filter, so long numbers show as `<number>`, even the client's port.
+Without the build, `/health` still works and the pages return `404`. The log shows `Started. Eval hooks are off. Polling is off, because TMS_API_KEY is not set` (or `on`), then `This process runs the background jobs.` Every log line, uvicorn's too, goes through the masking filter, so long numbers show as `<number>`, even the client's port, and chat links as `/chat/<token>`.
 
 To work on the frontend with live reload, keep uvicorn running and run `npm run dev` in `frontend/`. Open http://localhost:5173. Vite forwards `/api` and `/health` to port 8000.
 
@@ -242,7 +242,7 @@ Open http://127.0.0.1:8000/ops (or `/ops` on the live app) and log in with `OPS_
 
 **The list.** Metrics on top, then filters for status, reason, brand, city and language, then the conversations. "Needs human" comes first: chats the bot handed over (the customer asked for a person, a TMS write was refused, or no reply after the reminder) that nobody has taken yet. The page refreshes every 2.5 seconds.
 
-**One conversation.** The chat, the shipment as the NDR gave it, what the customer agreed with the bot but has not been written yet, every TMS write with its status, and our timeline. Times are India time.
+**One conversation.** The chat, the shipment as the NDR gave it, what the customer agreed with the bot but has not been written yet, every TMS write with its status, and our timeline. Times are India time. **Open the customer's chat** opens the page the customer would get (step 11). A **Test** badge marks a conversation started by the eval endpoints or the demo button, not by the background job.
 
 **Take over.** The bot stops replying, even if the customer writes, and sends no reminder. A STOP from the customer still opts out at once. Then you can:
 - **Reply.** A reply that mentions a refund, discount, free delivery or a percentage is refused, as the bot's are.
@@ -292,7 +292,22 @@ SELECT coalesce(sum(cost_usd), 0) AS llm_cost_usd FROM llm_calls;
 
 Expected: the same five numbers as the console. Last check, 2026-12-24, on a local copy of the sandbox data: 17 contacted, 12 resolved, 8 booked, median 0.39 s, $0.001038, the same in both. Those times are under a second because the eval smoke script answers at once.
 
-## 11. Deploy to Railway
+## 11. Play the customer on the chat screen
+
+Every conversation has a link, `/chat/<token>`, with a long random token. It is the page the customer would get by SMS or WhatsApp, and it shows only that conversation. Anyone with the link can open it, so the logs mask the token like a phone number.
+
+To try it, open **Demo: create a test shipment** in the ops console, choose a reason and a language, and press **Create and open**. It makes a new NDR in the TMS sandbox, on a fresh test tenant of its own, sends the opening, and opens its page in the console. Press **Open the customer's chat** there, or open the link on your phone. A fresh tenant each time, because every sandbox NDR has the same phone number (`docs/tms_notes.md`): on a shared key, one STOP would opt out every later demo. It needs no `TMS_API_KEY`, only works against the sandbox, and, like an eval conversation, gets no reminder.
+
+Expected:
+- The opening in the chosen language, with buttons for the answer the bot expects: the days it can book (today only while a slot is open, never Sunday), then the slots still open that day, then yes and no for the summary. In Hindi they read कल, सुबह, हाँ, and in Tamil நாளை, காலை, ஆம்.
+- A button sends its words as an ordinary message, exactly as if typed, through the same `handle_message()` as the eval endpoints. The local rules read every button, so a tap never calls Gemini.
+- Three dots show while the bot works. After "yes", the reply says the delivery is booked only once the TMS confirms it.
+- The same messages show in the console within 3 seconds, because it refreshes every 2.5 seconds.
+- Hindi and Tamil use Noto Sans Devanagari and Noto Sans Tamil, served with the app, so every phone and laptop shows them the same way. A page downloads a font only when it shows that script.
+
+Last run, 2026-12-25, locally against the sandbox at phone size (390 × 844): a re-attempt booked with buttons alone in all four languages, a Tamil cash order switched to prepaid and then booked, and a Hindi refusal turned into a booking. The console showed each customer message 2.1 seconds after it was sent.
+
+## 12. Deploy to Railway
 
 The repo has a `Dockerfile` (it builds React, then runs Python) and a `railway.json` (Dockerfile build, `/health` health check, one replica, no sleeping). The container runs `uvicorn src.main:app --host 0.0.0.0 --port $PORT --workers 1`. Leave the start command in Railway empty, so the Dockerfile's command, which fills in `$PORT`, is used.
 
@@ -329,8 +344,9 @@ Live deployment: https://customer-chatbot-minimizing-rto-production.up.railway.a
    - `python -m scripts.eval_smoke https://customer-chatbot-minimizing-rto-production.up.railway.app` prints `7 of 7 cases passed.`
    - Make a new NDR on your key (section 8). Within about a minute the log says `Started 1 conversations`.
    - `https://<your-app>/ops` shows the login on a laptop and a phone. Log in, open a conversation, take it over, and send a message as the customer through the eval endpoint (section 8): it gets no reply. Then hand it back.
+   - Create a demo shipment in each language (section 11) and finish it on a phone with the buttons. Each ends with the delivery booked, and the console shows the same chat.
 
-## 12. Before you commit: keep the data pack and secrets out of git
+## 13. Before you commit: keep the data pack and secrets out of git
 
 ```bash
 git check-ignore -v client/ndr_events.jsonl data/raw/ndr_events.jsonl .env .venv/ frontend/node_modules frontend/dist

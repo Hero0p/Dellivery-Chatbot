@@ -4,7 +4,7 @@ When a cash-on-delivery attempt fails (an NDR, non-delivery report), this agent 
 
 ## Status
 
-Work in progress. Phases 0 to 6 of [docs/plan.md](docs/plan.md) are done:
+Work in progress. Phases 0 to 7 of [docs/plan.md](docs/plan.md) are done:
 - a live skeleton;
 - what the TMS sandbox really does, and the discovery note;
 - the database, with a TMS client that books each outcome once, even when the TMS fails or loses a response;
@@ -12,6 +12,7 @@ Work in progress. Phases 0 to 6 of [docs/plan.md](docs/plan.md) are done:
 - the conversation itself: it agrees one outcome, shows a summary, writes it to the TMS only after a clear yes, and says "done" only once the TMS confirms. The evaluators' endpoints, `/api/eval/*`, run on it. `scripts/eval_smoke.py` checks every outcome against the real sandbox: 7 of 7 on 2026-12-24.
 - a background job that runs without anyone pressing a button: it polls the TMS, messages each new NDR's customer, sends one reminder and then hands the chat to the desk, finishes writes left pending, and stays quiet at night. A new sandbox NDR became a conversation 41 seconds after it was created.
 - the ops console at `/ops`, behind one shared password, on a laptop or a phone. It lists every conversation, with the ones that need a person first. It shows each chat with its shipment, TMS writes and timeline, and the five metrics from the plan. The desk can take a chat over: the bot then stays silent, and the desk can reply, book an outcome through the same safe write as the bot, and hand the chat back.
+- the customer's chat at `/chat/<token>`, made for a phone, in all four languages. Buttons offer the days, slots and yes or no the bot is waiting for, and each sends ordinary text through the same code as a typed message. A demo button in the console makes a test shipment in the sandbox and opens its chat.
 
 - **Live:** https://customer-chatbot-minimizing-rto-production.up.railway.app (health check at `/health`)
 - The problem, users, metrics, risks and open questions: [docs/discovery.md](docs/discovery.md)
