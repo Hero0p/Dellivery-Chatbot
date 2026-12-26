@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     language        text,
     draft           jsonb NOT NULL DEFAULT '[]',   -- outcomes agreed so far, in write order
     asking          text,                          -- what the bot asked last, e.g. day_slot or pincode
+    failed_answers  integer NOT NULL DEFAULT 0,    -- answers in a row the bot could not use; at 2 the desk takes over
     decision_number integer NOT NULL DEFAULT 1,    -- goes up with every summary shown
     -- Started by the background job, so we wrote first: reminders and quiet hours apply.
     -- An eval conversation is driven by its caller and gets neither.
@@ -56,13 +57,14 @@ CREATE TABLE IF NOT EXISTS conversations (
     updated_at      timestamptz NOT NULL DEFAULT now()
 );
 -- For databases created before Phase 4 (asking), Phase 5 (proactive, reminded), Phase 6 (taken_over_at)
--- and Phase 8 (needs_review, review_reason).
+-- and Phase 8 (needs_review, review_reason), and before 27 Dec 2026 (failed_answers).
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS asking text;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS proactive boolean NOT NULL DEFAULT false;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS reminded boolean NOT NULL DEFAULT false;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS taken_over_at timestamptz;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS needs_review boolean NOT NULL DEFAULT false;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS review_reason text;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS failed_answers integer NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS conversations_remind_at ON conversations (remind_at) WHERE remind_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS messages (

@@ -101,6 +101,8 @@ States: `OPENED`, `COLLECTING`, `CONFIRMING`, `WRITING`, `DONE`. Exits: `OPTED_O
 - "Stop wasting my time" is abuse. "stop bhejna band karo" is an opt-out.
 - The courier's reason and `preferred_language` are only hints. Follow what the customer says and the language they write in.
 - One reminder, then hand over to ops. No proactive messages during quiet hours.
+- Hand over to the desk when the customer is away on every day we can book, asks which areas we serve, or gives two answers in a row the bot cannot use. A TMS failure is not a failed answer.
+- A number that counts time ("3 days", "2 baje") is never a house number.
 - On refusal, confirm once and mark RTO.
 - A confirmed booking comes before ending a chat. Close politely with the ops contact and no write only when the customer wants nothing but to insult us. A rude message that still asks for the parcel, or names a day or time, is answered.
 - Flag a chat for the desk to review only when it was rude, Gemini was unsure, or it reopened after a close. Keep flags rare.

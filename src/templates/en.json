@@ -33,7 +33,7 @@
     "day_refused": "Sorry, that day cannot be booked.",
     "slot_passed": "Sorry, {slot} today is no longer available.",
     "no_slot_left": "Sorry, there are no more delivery slots today.",
-    "bad_pincode": "{pincode} is not a valid pincode. A pincode has 6 digits.",
+    "bad_pincode": "{pincode} is not a valid pincode. A pincode has 6 digits and does not start with 0.",
     "not_serviceable": "Sorry, we do not deliver to pincode {pincode}. Please check it and send the right one.",
     "confirm_intro": "Please confirm:",
     "item_address": "New address: {line1}, near {landmark}, pincode {pincode}",

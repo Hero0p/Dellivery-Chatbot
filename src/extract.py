@@ -75,6 +75,7 @@ class Understanding(TypedDict):
     output_tokens: int
     abusive: bool  # rude, whatever else the message says
     review: bool  # Gemini asked for a person to read this chat
+    away: parsing.Away | None  # days the customer cannot take a delivery: parsing.find_away
 
 
 def nullable(values: tuple[str, ...]) -> dict[str, Any]:
@@ -132,14 +133,21 @@ def understand(text: str, customer_name: str | None = None, allow_llm: bool = Tr
         output_tokens=0,
         abusive=safety.is_abusive(text),
         review=False,
+        away=None,
     )
     # 1 and 2: STOP, then abuse. Local, and before anything else. Rude and nothing more ends the chat.
     if safety.is_opt_out(text):
         result["intent"] = Intent.OPT_OUT.value
         return result
-    if result["abusive"] and not asks_for_delivery(text, result):
+    away = parsing.find_away(text)
+    if result["abusive"] and not away and not asks_for_delivery(text, result):
         result["intent"] = Intent.ABUSE.value
         return result
+
+    # Away on some days. What else the message says is read from the rest of it, so "not home tomorrow,
+    # come Friday" asks for Friday. All local: "out of my house" may not go to Gemini.
+    if away and not parsing.has_any(parsing.normalise(text), CANCEL_WORDS):
+        return understand_away(result, *away)
 
     # 3: dates, slots, yes or no, pincode and address. A rude message goes past the shortcuts to
     # Gemini, which decides whether to carry on, unless it holds an address: that never leaves here.
@@ -186,6 +194,23 @@ def understand(text: str, customer_name: str | None = None, allow_llm: bool = Tr
     return result
 
 
+CANCEL_WORDS = ("cancel", "return it", "रद्द", "कैंसल", "ரத்து")  # these end the order, whatever days they name
+
+
+def understand_away(result: Understanding, away: parsing.Away, rest: str) -> Understanding:
+    """A message that says when the customer is away. A day named in the rest of it is the day they want."""
+    result.update(parsing.parse_address(rest), day=parsing.find_day(rest), slot=parsing.find_slot(rest))
+    result["away"] = None if result["day"] else away
+    asked = keyword_intent(rest, result) if rest else None
+    if parsing.has_any(parsing.normalise(rest), HUMAN_PHRASES):
+        result["intent"] = Intent.ASKS_HUMAN.value
+    elif asked in (Intent.REFUSE.value, Intent.PAY_ONLINE.value, Intent.ASKS_DISCOUNT.value):
+        result["intent"] = asked
+    else:
+        result["intent"] = Intent.RESCHEDULE.value
+    return result
+
+
 def asks_for_delivery(text: str, found: Understanding) -> bool:
     """Whether a message names a day or slot, gives an address, or asks to pay online."""
     address_given = found["line1"] or found["landmark"] or found["pincode"]
@@ -217,7 +242,7 @@ def local_intent(text: str, found: Understanding) -> str | None:
     """Step 3: what the message means from local parsing alone, or None if it is not clear.
     An address is always settled here, because address text never goes to the LLM."""
     normalised = parsing.normalise(text)
-    if parsing.has_any(normalised, HUMAN_PHRASES):
+    if parsing.has_any(normalised, HUMAN_PHRASES) or parsing.asks_service_area(text):
         return Intent.ASKS_HUMAN.value
     # "Address sahi hai, I was out": the address stays, so what is left to agree is a new day.
     if parsing.says_address_is_right(text):

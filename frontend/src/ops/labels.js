@@ -57,6 +57,12 @@ const EVENTS = {
   FLAGGED_FOR_REVIEW: "Flagged for review",
   REVIEWED: "Marked reviewed",
   NOT_ALLOWED_FOR_BRAND: "Not allowed for this brand",
+  HANDED_OVER: "Handed to the desk by the bot",
+};
+
+const HANDOVER_REASONS = {
+  NO_DAY_WORKS: "The customer is away on every day we can book",
+  STUCK: "Two answers in a row the bot could not use",
 };
 
 // Tones carry meaning and always come with a word, never colour alone.
@@ -151,6 +157,7 @@ export function eventDetail(event) {
   if (event.type === "HANDED_BACK") return `Now: ${STATES[details.to] || details.to}`;
   if (event.type === "FLAGGED_FOR_REVIEW") return REVIEW_REASONS[details.reason]?.short || details.reason;
   if (event.type === "NOT_ALLOWED_FOR_BRAND") return `${actionList(details.actions)}: handed to the desk`;
+  if (event.type === "HANDED_OVER") return HANDOVER_REASONS[details.reason] || details.reason;
   const action = ACTIONS[details.action] || details.action || "";
   if (event.type === "DESK_BOOKING") return `${action}: ${writeStatus(details.status).label.toLowerCase()}`;
   if (details.error) return `${action}: ${details.error}`;

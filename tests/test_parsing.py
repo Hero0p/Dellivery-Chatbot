@@ -3,7 +3,7 @@
 # ==========================================
 # 1. SETUP
 # ==========================================
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -222,3 +222,64 @@ def test_bare_no(text: str) -> None:
 )
 def test_the_address_is_right(text: str, right: bool) -> None:
     assert parsing.says_address_is_right(text) == right
+
+
+# ==========================================
+# AWAY, AND NUMBERS THAT COUNT TIME
+# ==========================================
+@pytest.mark.parametrize("text", [
+    "i will be out of my house for the next 3 days so..", "my house is locked for 2 weeks", "Come to my house after 5 pm",
+    "ghar 3 din band hai, house pe koi nahi", "2 baje ke baad house pe aana", "मकान 3 दिन बंद है", "வீடு 3 நாட்கள் பூட்டியிருக்கும்",
+])
+def test_a_number_that_counts_time_is_not_a_house_number(text: str) -> None:
+    assert parsing.parse_address(text)["line1"] is None
+    assert parsing.clean_line1(text) is None
+    assert parsing.looks_like_address(text) or not parsing.has_any(parsing.normalise(text), parsing.ADDRESS_WORDS)
+
+
+@pytest.mark.parametrize("text", ["House 12, MG Road", "12 Din Dayal Marg", "Flat 3, 5 Din Dayal Nagar", "House 12 PM Nagar", "Plot 21, Lane 2, Nehru Colony"])
+def test_a_real_house_number_still_is(text: str) -> None:
+    assert parsing.parse_address(text)["line1"] == text
+
+
+@pytest.mark.parametrize("text, blocked", [  # from Tuesday 22 Dec: which of today to today+3 do not work
+    ("I will be out for the next 3 days", [0, 1, 2, 3]),
+    ("I am away for two days", [0, 1, 2]),
+    ("out of station for a week", [0, 1, 2, 3]),
+    ("cannot take it before Thursday", [0, 1]),
+    ("my house is locked till Friday", [0, 1, 2]),
+    ("come after Thursday", [0, 1, 2]),
+    ("nobody will be home for 3 days", [0, 1, 2, 3]),
+    ("mai 3 din ke liye gaon ja raha hu", [0, 1, 2, 3]),
+    ("please dont come before Thursday", [0, 1]),
+    ("next week please", [0, 1, 2, 3]),
+    ("parso tak ghar pe nahi hoon", [0, 1]),
+    ("shukravar ke baad aana", [0, 1, 2, 3]),
+    ("3 din baad aana", [0, 1, 2]),
+    ("कल घर पर नहीं हूँ", [1]),
+    ("गुरुवार से पहले नहीं हो पाएगा", [0, 1]),
+    ("வியாழக்கிழமை வரை வீட்டில் இல்லை", [0, 1]),
+])
+def test_away_blocks_the_right_days(text: str, blocked: list[int]) -> None:
+    away, _ = parsing.find_away(text)
+    now = datetime(2026, 12, 22, 4, 30, tzinfo=timezone.utc)
+    today = date(2026, 12, 22)
+    days = [today + timedelta(days=n) for n in range(4)]
+    assert [n for n, day in enumerate(days) if parsing.is_away(away, day, now)] == blocked
+
+
+@pytest.mark.parametrize("text", [
+    "I was not at home, come tomorrow", "Ghar pe nahi tha, parso subah", "day after tomorrow evening", "come before Friday",
+    "I was out of station for 3 days", "thursday tak bhej do", "வீட்டில் இல்லை, நாளை மறுநாள் மாலை வாருங்கள்", "Tomorrow evening",
+    "I am not home please come tomorrow", "House 12, MG Road", "cannot wait until Thursday", "I need it before Thursday not after", "3 din se wait kar raha hu", "phone busy tha kal aa jao",
+])
+def test_not_away(text: str) -> None:
+    assert parsing.find_away(text) is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("mera area servicable nahi hai", True), ("Where do you deliver?", True), ("आप कहाँ कहाँ डिलीवरी करते हैं", True),
+    ("நீங்கள் எங்கெல்லாம் டெலிவரி செய்வீர்கள்", True), ("Can you deliver tomorrow?", False), ("My area is not serviceable, use 560034", False),
+])
+def test_asks_about_the_service_area(text: str, expected: bool) -> None:
+    assert parsing.asks_service_area(text) is expected

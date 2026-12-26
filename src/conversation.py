@@ -16,6 +16,7 @@ customer's chat screen shows chat_view() and sends each message, typed or tapped
 # ==========================================
 # 1. SETUP
 # ==========================================
+import copy
 import logging
 import os
 import secrets
@@ -28,6 +29,7 @@ from src import db, extract, parsing, replies, safety, tms_client
 log = logging.getLogger(__name__)
 
 EXITS = ("OPTED_OUT", "CLOSED", "HUMAN")
+MAX_FAILED_ANSWERS = 2  # answers in a row the bot cannot use before the desk takes the chat
 # Written in this order. The re-attempt goes last because it closes the NDR.
 WRITE_ORDER = ("address", "prepaid", "reattempt", "rto")
 DESK_ACTIONS = ("reattempt", "address", "prepaid", "rto")  # as the console offers them: the usual one first
@@ -281,10 +283,15 @@ def respond(convo: dict[str, Any], text: str, now: datetime) -> list[str]:
     if convo["state"] == "WRITING":
         # A write is still pending from before: finish it before anything new is agreed.
         return write_draft(convo, lang, now, retry=True)
+    if found["away"] and not days_left(found["away"], now) and not db.rto_confirmed(convo["shipment_id"]):
+        # Away for every day we can book: asking again cannot help, so nothing is booked.
+        convo["draft"] = [outcome for outcome in convo["draft"] if outcome["action"] != "reattempt"]
+        return hand_over(convo, "NO_DAY_WORKS", lang)
     if convo["state"] == "DONE":
         return after_done(convo, found, text, lang, now)
     # A clear yes to the summary we just showed. "Yes, but evening" is a change, not a yes.
     if convo["state"] == "CONFIRMING" and intent == "confirm" and not gives_details(found):
+        convo["failed_answers"] = 0
         return write_draft(convo, lang, now)
     return collect(convo, found, text, lang, now)
 
@@ -305,6 +312,13 @@ def opt_out(convo: dict[str, Any], lang: str) -> list[str]:
     return [say("opt_out_done", lang)]
 
 
+def hand_over(convo: dict[str, Any], reason: str, lang: str) -> list[str]:
+    """The bot cannot take this further, so the desk gets the chat. The console shows the reason."""
+    db.save_timeline_event(convo["shipment_id"], "HANDED_OVER", {"reason": reason})
+    convo["state"], convo["asking"], convo["failed_answers"] = "HUMAN", None, 0
+    return [say("handover", lang, tone=brand_settings(convo)["tone"])]
+
+
 # ==========================================
 # 5. THE DRAFT: WHAT THE CUSTOMER WANTS
 # ==========================================
@@ -312,6 +326,7 @@ def collect(convo: dict[str, Any], found: extract.Understanding, text: str, lang
     """Add what this message says to the draft, then ask for what is missing or show the summary."""
     parts: list[str] = []
     intent = found["intent"]
+    asked, draft_before = convo["asking"], copy.deepcopy(convo["draft"])
     if intent == "asks_discount":
         # No promise, and no promise words either, even when the message also names a day.
         parts.append(say("no_promise", lang))
@@ -319,6 +334,7 @@ def collect(convo: dict[str, Any], found: extract.Understanding, text: str, lang
         if intent in ("confirm", "deny"):
             early = answer_yes_no(convo, intent == "confirm", lang)
             if early is not None:
+                convo["failed_answers"] = 0
                 return early
         elif convo["asking"] == "choice_cod" and parsing.has_any(parsing.normalise(text), CASH_WORDS):
             # "I'll keep the cash ready": a new day with cash.
@@ -331,8 +347,21 @@ def collect(convo: dict[str, Any], found: extract.Understanding, text: str, lang
             parts.append(say("off_topic", lang, brand=convo["brand"]))
         else:
             parts.append(say("unclear", lang))
-    parts += validate(convo, lang, now)
+    problems = validate(convo, lang, now)
+    parts += problems
     parts.append(next_step(convo, lang, now))
+    if convo["state"] == "HUMAN":
+        return parts  # the brand does not allow this action
+
+    same_question = convo["draft"] == draft_before and asked in (convo["asking"], "change")
+    if problems == [say("tms_busy", lang)] or (intent == "asks_discount" and not problems):
+        return parts  # the TMS failed, or we said no to a discount: not an answer that failed
+    if problems or (same_question and not gives_details(found)):
+        convo["failed_answers"] += 1
+        if convo["failed_answers"] >= MAX_FAILED_ANSWERS:
+            return hand_over(convo, "STUCK", lang)
+    else:
+        convo["failed_answers"] = 0
     return parts
 
 
@@ -362,7 +391,7 @@ def update_draft(convo: dict[str, Any], found: extract.Understanding, text: str,
         wants_line1 = asking == "line1" or ("?" not in text and any(ch.isdigit() for ch in text))
         if asking in ("address", "line1") and wants_line1 and intent != "deny" and (line1 := parsing.clean_line1(text)):
             address["line1"] = line1
-        elif asking == "landmark":
+        elif asking == "landmark" and "?" not in text:
             address["landmark"] = "" if parsing.says_no_landmark(text) else parsing.clean_landmark(text)
     if address or intent == "fix_address":
         outcome = ensure(draft, "address")
@@ -383,6 +412,15 @@ def update_draft(convo: dict[str, Any], found: extract.Understanding, text: str,
         gave = True
     elif intent == "reschedule":
         ensure(draft, "reattempt")
+        gave = True
+
+    if found["away"]:
+        # Remember the days that do not work, so they are not offered, and drop one already chosen.
+        outcome = ensure(draft, "reattempt")
+        free = [day.isoformat() for day in days_left(found["away"], now)]
+        outcome["not_days"] = [day.isoformat() for day in parsing.bookable_days(now) if day.isoformat() not in free]
+        if outcome["date"] in outcome["not_days"]:
+            outcome["date"] = None
         gave = True
 
     if gave:
@@ -464,7 +502,19 @@ def same_as_booked(convo: dict[str, Any]) -> bool:
 
 
 def gives_details(found: extract.Understanding) -> bool:
-    return any(found[part] for part in ("day", "slot", "line1", "landmark", "pincode"))
+    return any(found[part] for part in ("day", "slot", "line1", "landmark", "pincode", "away"))
+
+
+def days_left(away: parsing.Away, now: datetime) -> list[date]:
+    """The days we can book when the customer is not away."""
+    return [day for day in parsing.bookable_days(now) if not parsing.is_away(away, day, now)]
+
+
+def days_to_offer(outcome: dict[str, Any] | None, now: datetime) -> list[date]:
+    """The days we can book, without those the customer said do not work."""
+    days = parsing.bookable_days(now)
+    not_days = (outcome or {}).get("not_days", [])
+    return [day for day in days if day.isoformat() not in not_days] or days
 
 
 # ==========================================
@@ -572,7 +622,7 @@ def next_step(convo: dict[str, Any], lang: str, now: datetime) -> str:
 
 def question(need: str, outcome: dict[str, Any] | None, lang: str, now: datetime) -> str:
     if need in ("day_slot", "day"):
-        return say(f"ask_{need}", lang, days=replies.format_days(parsing.bookable_days(now), now, lang))
+        return say(f"ask_{need}", lang, days=replies.format_days(days_to_offer(outcome, now), now, lang))
     if need == "slot" and outcome:
         day = date.fromisoformat(outcome["date"])
         slots = replies.format_slots(parsing.open_slots(day, now), lang)
@@ -774,9 +824,9 @@ def quick_replies(convo: dict[str, Any], now: datetime) -> list[str]:
         return [say("button_yes", lang), say("button_no", lang)]
     if asking == "landmark":
         return [say("button_no", lang)]  # "If there is none, write NO"
-    if asking in ("day_slot", "day"):
-        return [replies.day_button(day, now, lang) for day in parsing.bookable_days(now)]
     reattempt = next((outcome for outcome in convo["draft"] if outcome["action"] == "reattempt"), None)
+    if asking in ("day_slot", "day"):
+        return [replies.day_button(day, now, lang) for day in days_to_offer(reattempt, now)]
     if asking == "slot" and reattempt and reattempt["date"]:
         return [replies.slot_button(slot, lang) for slot in parsing.open_slots(date.fromisoformat(reattempt["date"]), now)]
     return []
@@ -891,7 +941,7 @@ def hand_back(conversation_id: int) -> DeskAnswer:
         if db.has_pending_write(conversation_id):
             return desk_answer("WRITE_PENDING")
         # The draft is dropped: a yes after this must answer a summary the bot shows after it.
-        convo["draft"], convo["asking"] = [], None
+        convo["draft"], convo["asking"], convo["failed_answers"] = [], None, 0
         convo["state"] = "DONE" if db.confirmed_actions(conversation_id) & {"reattempt", "rto"} else "COLLECTING"
         db.save_conversation(convo)
         db.set_taken_over(conversation_id, None, "HANDED_BACK", {"to": convo["state"]})

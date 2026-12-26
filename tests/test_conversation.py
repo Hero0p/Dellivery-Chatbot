@@ -593,7 +593,8 @@ def test_the_chat_from_the_bug_report_is_not_ended(tms: dict[str, Any]) -> None:
     chat, _, _ = open_chat(tms)
     assert send(chat, "sunday bitch").startswith(text("day_too_far", "en"))  # Sunday is 5 days ahead of NOW
     assert state(chat) == "COLLECTING" and review(chat) == (True, "RUDE")
-    assert send(chat, "sorry for abusing i want it on sunday").startswith(text("day_too_far", "en"))
+    # The apology is answered. It is a second day we cannot book, so a person takes it from here.
+    assert send(chat, "sorry for abusing i want it on sunday") == text("handover", "en")
 
 
 def test_after_a_close_an_apology_with_a_day_is_answered(tms: dict[str, Any]) -> None:
@@ -704,3 +705,117 @@ def test_brand_config_takes_only_values_the_code_knows(tms: dict[str, Any]) -> N
                 ("No Lang", "friendly", [], ALL_ACTIONS), ("Bad Action", "friendly", ALL_LANGUAGES, ["refund"])):
         with pytest.raises(psycopg.errors.CheckViolation):
             add_brand(*row)
+
+
+# ==========================================
+# 11. AWAY, OUTSIDE THE AREA, OR STUCK: THE DESK TAKES OVER
+# ==========================================
+AWAY = "like its an emergency and i will be out of my house for the next 3 days so.."
+
+
+def handovers(conversation_id: int) -> list[str]:
+    return [event["details"]["reason"] for event in timeline(conversation_id) if event["type"] == "HANDED_OVER"]
+
+
+def test_away_for_every_day_we_can_book_goes_to_the_desk(tms: dict[str, Any]) -> None:
+    # Bug: "3" and "house" made this sentence a new address, and the summary offered to save it.
+    chat, awb, _ = open_chat(tms, reason="FUTURE_DELIVERY_REQUESTED")
+    assert send(chat, AWAY) == text("handover", "en")
+    assert state(chat) == "HUMAN" and db.get_conversation(chat)["draft"] == []
+    assert posts(tms) == [] and events(tms, awb) == [] and handovers(chat) == ["NO_DAY_WORKS"]
+
+
+@pytest.mark.parametrize("lang, message", [
+    ("en", "I cannot attend the delivery before Saturday"),
+    ("hinglish", "main 3 din ghar pe nahi hoon"),
+    ("hi", "मैं 3 दिन घर पर नहीं हूँ"),
+    ("ta", "நான் 3 நாட்கள் வீட்டில் இல்லை"),
+])
+def test_away_is_understood_in_every_language(tms: dict[str, Any], lang: str, message: str) -> None:
+    chat, _, _ = open_chat(tms)
+    assert send(chat, message) == text("handover", lang)
+    assert handovers(chat) == ["NO_DAY_WORKS"]
+
+
+def test_away_for_part_of_the_window_is_offered_the_other_days(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms)
+    reply = send(chat, "I won't be home tomorrow")
+    assert reply == text("ask_day_slot", "en", days=replies.format_days([date(2026, 12, 22), DAY_AFTER, date(2026, 12, 25)], NOW, "en"))
+    assert len(conversation.chat_view(chat, NOW)["quick_replies"]) == 3
+    assert send(chat, "Friday morning").startswith(text("confirm_intro", "en"))
+    send(chat, "Yes")
+    assert tms["shipments"][awb]["next_attempt"] == {"date": "2026-12-25", "slot": "morning"}
+
+
+def test_away_on_one_day_and_free_on_another_books_the_free_one(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    assert "Thu 24 Dec" in send(chat, "Not at home tomorrow, come Thursday evening")
+    assert state(chat) == "CONFIRMING"
+
+
+def test_away_after_a_summary_drops_only_a_day_that_no_longer_works(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    send(chat, "Tomorrow evening")
+    reply = send(chat, "Sorry, I will be away tomorrow")
+    assert reply.startswith("Which day?") and "tomorrow" not in reply
+    assert "evening" in send(chat, "Thursday")
+
+
+def test_away_after_booking_starts_a_new_decision(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms)
+    send(chat, "Tomorrow evening")
+    send(chat, "Yes")
+    assert send(chat, "Actually I will be out for the next 3 days") == text("handover", "en")
+    assert events(tms, awb) == ["REATTEMPT_SCHEDULED"] and state(chat) == "HUMAN"
+
+
+def test_asking_where_we_deliver_goes_to_the_desk(tms: dict[str, Any]) -> None:
+    # The chat that showed it: the bot kept asking for a pincode until the customer sent STOP.
+    chat, awb, _ = open_chat(tms, reason="ADDRESS_ISSUE")
+    send(chat, "Flat 12, Lake View Apartments, Sector 4, near City Hospital, pincode 999999")
+    assert send(chat, "mera area servicable nahi hai jabalpur mein kaha kaha deliver kar sakte ho?") == text("handover", "hinglish")
+    assert state(chat) == "HUMAN" and posts(tms) == []
+
+
+def test_a_second_refused_pincode_goes_to_the_desk(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms, reason="ADDRESS_ISSUE")
+    send(chat, "Flat 12, Lake View Apartments, Sector 4, near City Hospital, pincode 999999")
+    assert send(chat, "000000") == text("handover", "en")
+    assert state(chat) == "HUMAN" and handovers(chat) == ["STUCK"]
+    # Still with the desk, STOP is honoured as before.
+    assert send(chat, "STOP") == text("opt_out_done", "en")
+
+
+def test_a_good_answer_resets_the_count(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    assert send(chat, "Sunday evening").startswith(text("day_too_far", "en"))
+    assert send(chat, "Friday").startswith(text("confirm_intro", "en"))
+    assert send(chat, "Actually Sunday").startswith(text("day_too_far", "en"))
+    assert state(chat) == "COLLECTING"
+
+
+def test_two_answers_in_a_row_we_cannot_use_go_to_the_desk(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    assert send(chat, "hmm parcel").startswith(text("unclear", "en"))
+    assert send(chat, "hmm parcel") == text("handover", "en")
+
+
+def test_a_tms_failure_is_not_counted_against_the_customer(tms: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    def down(api_key: str, pincode: str) -> dict[str, Any]:
+        raise RuntimeError("TMS down")
+
+    chat, _, _ = open_chat(tms, reason="ADDRESS_ISSUE")
+    send(chat, "B-204, Lake View")
+    send(chat, "Hanuman mandir")
+    monkeypatch.setattr("src.tms_client.check_pincode", down)
+    for _ in range(3):
+        assert send(chat, "411014").startswith(text("tms_busy", "en"))
+    assert state(chat) == "COLLECTING"
+
+
+def test_handing_back_starts_the_count_again(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    send(chat, "hmm parcel")
+    conversation.take_over(chat)
+    conversation.hand_back(chat)
+    assert send(chat, "hmm parcel").startswith(text("unclear", "en"))

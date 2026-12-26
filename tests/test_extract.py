@@ -227,3 +227,24 @@ def test_gemini_can_ask_for_a_review(fake_gemini: dict[str, Any]) -> None:
 
 def test_review_is_off_unless_gemini_asks() -> None:
     assert extract.understand("hmm")["review"] is False
+
+
+# ==========================================
+# AWAY AND SERVICE AREA, ALL LOCAL
+# ==========================================
+@pytest.mark.parametrize("text", ["I will be out of my house for the next 3 days", "mera area servicable nahi hai", "kal ghar pe nahi hoon"])
+def test_away_and_service_area_never_reach_gemini(fake_gemini: dict[str, Any], text: str) -> None:
+    assert extract.understand(text)["source"] == "local" and fake_gemini["sent"] == []
+
+
+@pytest.mark.parametrize("text, intent", [
+    ("I'm away for 3 days, please cancel it", "refuse"), ("Not home for 3 days. Can I pay online?", "pay_online"),
+    ("Will be out for 3 days, give me a discount", "asks_discount"), ("Away for 3 days, stop messaging me", "opt_out"),
+])
+def test_away_does_not_hide_what_else_is_asked(text: str, intent: str) -> None:
+    assert extract.understand(text, allow_llm=False)["intent"] == intent
+
+
+def test_away_beside_an_address_stays_out_of_the_address() -> None:
+    found = extract.understand("Flat 12, Lake View Apartments, pincode 411014. I will be away for 2 days", allow_llm=False)
+    assert found["line1"] == "Flat 12, Lake View Apartments" and found["away"]

@@ -174,7 +174,7 @@ def get_conversation(conversation_id: int) -> dict[str, Any] | None:
     with connection() as conn:
         return conn.execute(
             "SELECT c.id, c.state, c.language, c.draft, c.asking, c.proactive, c.remind_at, c.reminded,"
-            " c.taken_over_at, s.id AS shipment_id, s.tenant_id, s.awb,"
+            " c.failed_answers, c.taken_over_at, s.id AS shipment_id, s.tenant_id, s.awb,"
             " s.reason, s.brand, s.phone, s.language AS language_hint, s.raw," + BRAND_COLUMNS +
             " FROM conversations c JOIN shipments s ON s.id = c.shipment_id" + BRAND_JOIN + " WHERE c.id = %s",
             (conversation_id,),
@@ -187,9 +187,11 @@ def save_conversation(convo: dict[str, Any]) -> None:
         # The CTE reads the row before the update, so old.state is the state being left.
         row = conn.execute(
             "WITH old AS (SELECT state FROM conversations WHERE id = %s)"
-            " UPDATE conversations c SET state = %s, language = %s, draft = %s, asking = %s, updated_at = now()"
+            " UPDATE conversations c SET state = %s, language = %s, draft = %s, asking = %s,"
+            " failed_answers = %s, updated_at = now()"
             " FROM old WHERE c.id = %s RETURNING old.state AS old_state, c.shipment_id",
-            (convo["id"], convo["state"], convo["language"], Jsonb(convo["draft"]), convo["asking"], convo["id"]),
+            (convo["id"], convo["state"], convo["language"], Jsonb(convo["draft"]), convo["asking"],
+             convo["failed_answers"], convo["id"]),
         ).fetchone()
         if row["old_state"] != convo["state"]:
             add_timeline_event(conn, row["shipment_id"], "STATE_CHANGED", {"from": row["old_state"], "to": convo["state"]})

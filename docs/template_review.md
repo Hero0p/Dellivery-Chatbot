@@ -191,10 +191,10 @@ letters, as people type it on their phones.
 
 ### `bad_pincode`
 
-- **English:** {pincode} is not a valid pincode. A pincode has 6 digits.
-- **Hindi:** {pincode} सही पिनकोड नहीं है। पिनकोड में 6 अंक होते हैं।
-- **Tamil:** {pincode} சரியான பின்கோடு அல்ல. பின்கோடில் 6 இலக்கங்கள் இருக்கும்.
-- **Hinglish:** {pincode} sahi pincode nahi hai. Pincode mein 6 digit hote hain.
+- **English:** {pincode} is not a valid pincode. A pincode has 6 digits and does not start with 0.
+- **Hindi:** {pincode} सही पिनकोड नहीं है। पिनकोड में 6 अंक होते हैं और वह 0 से शुरू नहीं होता।
+- **Tamil:** {pincode} சரியான பின்கோடு அல்ல. பின்கோடில் 6 இலக்கங்கள் இருக்கும், அது 0-இல் தொடங்காது.
+- **Hinglish:** {pincode} sahi pincode nahi hai. Pincode mein 6 digit hote hain aur woh 0 se shuru nahi hota.
 
 ### `not_serviceable`
 

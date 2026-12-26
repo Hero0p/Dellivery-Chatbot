@@ -33,7 +33,7 @@
     "day_refused": "Sorry, us din ki booking nahi ho sakti.",
     "slot_passed": "Sorry, aaj {slot} ka time nikal chuka hai.",
     "no_slot_left": "Sorry, aaj ke liye aur koi delivery slot nahi bacha.",
-    "bad_pincode": "{pincode} sahi pincode nahi hai. Pincode mein 6 digit hote hain.",
+    "bad_pincode": "{pincode} sahi pincode nahi hai. Pincode mein 6 digit hote hain aur woh 0 se shuru nahi hota.",
     "not_serviceable": "Sorry, pincode {pincode} par hum delivery nahi karte. Please check karke sahi pincode bhejiye.",
     "confirm_intro": "Please confirm kijiye:",
     "item_address": "Naya address: {line1}, {landmark} ke paas, pincode {pincode}",

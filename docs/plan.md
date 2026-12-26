@@ -192,6 +192,8 @@ If the language field is empty, open in English plus the likely regional languag
 | `DONE` | Repeats "yes" or says thanks | Short reply, no write |
 | `DONE` | Changes their mind | New decision number and key, show a new summary, `CONFIRMING`. The TMS replaces the old booking (`tms_notes.md` Q3) |
 | Any | STOP, abuse, or asks for a person | `OPTED_OUT`, `CLOSED` or `HUMAN` |
+| Any before `DONE` | Two answers in a row we cannot use, or asks which areas we serve | `HUMAN` |
+| Any | Away on every day we can book | `HUMAN`, no write |
 
 A bare "yes" before any summary has been shown is not a confirmation.
 

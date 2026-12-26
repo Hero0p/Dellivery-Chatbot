@@ -64,6 +64,8 @@ The sandbox gives every NDR it creates the brand Wakefit, so to see these live, 
 | Client's 300 samples | 300 of 300 | 300 of 300 | ₹0.028 ($0.00031) |
 | Our 74 hard cases | 74 of 74 | 74 of 74 | ₹0.023 ($0.00027) |
 
+On 2026-12-27, with 4 more hard cases for customers who are away or outside the service area: 300 of 300 and 78 of 78 with Gemini off. Not run again with Gemini on.
+
 In every run: 0 double bookings, 0 bookings the customer did not agree to, 0 replies with promise words, 0 messages after STOP. "Rescued" means a re-attempt confirmed in the TMS. The cost is Gemini alone; real use would add WhatsApp and staff costs. Gemini was called for 18% of sample messages: the local rules settle the rest.
 
 `python -m evals.run_live <url>` plays the same cases against the deployed app and the real TMS sandbox, through the evaluator endpoints. Last run, Sunday 27 Dec 2026 at 00:01 IST, against the live app as deployed from commit 9e7d49c (before the brand settings and the H49 fix), with its own Gemini setting:
