@@ -1,50 +1,140 @@
 # Dellivery NDR rescue agent
 
-When a cash-on-delivery attempt fails (an NDR, non-delivery report), this agent messages the customer on chat in their language: English, Hinglish, Hindi or Tamil. It agrees a fix with them: a new delivery slot, a corrected address, paying online, or a return. Then it writes that outcome back to Dellivery's transport system (TMS) exactly once. The NDR desk can see every conversation and take any of them over.
-
-## Status
-
-Work in progress. Phases 0 to 7 of [docs/plan.md](docs/plan.md) are done, and Phase 8 is under way:
-- a live skeleton;
-- what the TMS sandbox really does, and the discovery note;
-- the database, with a TMS client that books each outcome once, even when the TMS fails or loses a response;
-- reading customer messages in four languages. STOP, abuse, dates, slots and addresses are all handled locally. Gemini sees only masked text, and only when those checks cannot tell what the customer means.
-- the conversation itself: it agrees one outcome, shows a summary, writes it to the TMS only after a clear yes, and says "done" only once the TMS confirms. The evaluators' endpoints, `/api/eval/*`, run on it. `scripts/eval_smoke.py` checks every outcome against the real sandbox: 7 of 7 on 2026-12-24.
-- a background job that runs without anyone pressing a button: it polls the TMS, messages each new NDR's customer, sends one reminder and then hands the chat to the desk, finishes writes left pending, and stays quiet at night. A new sandbox NDR became a conversation 41 seconds after it was created.
-- the ops console at `/ops`, behind one shared password, on a laptop or a phone. It lists every conversation, with the ones that need a person first. It shows each chat with its shipment, TMS writes and timeline, and the five metrics from the plan. The desk can take a chat over: the bot then stays silent, and the desk can reply, book an outcome through the same safe write as the bot, and hand the chat back.
-- the customer's chat at `/chat/<token>`, made for a phone, in all four languages. Buttons offer the days, slots and yes or no the bot is waiting for, and each sends ordinary text through the same code as a typed message. A demo button in the console makes a test shipment in the sandbox and opens its chat.
-- evals: the client's 300 sample conversations and 64 hard cases of our own, replayed against a fake TMS and scored on what the TMS holds afterwards (results below). Still to do in Phase 8: brand settings, with two brands that behave differently.
+When a cash-on-delivery attempt fails (an NDR, non-delivery report), this agent messages the customer on chat in their language: English, Hinglish, Hindi or Tamil. It agrees a fix with them: a new delivery slot, a corrected address, paying online, or a return. Then it writes that outcome back to Dellivery's transport system (TMS) exactly once. The NDR desk sees every conversation in an ops console and can take any of them over.
 
 - **Live:** https://customer-chatbot-minimizing-rto-production.up.railway.app (health check at `/health`)
-- The problem, users, metrics, risks and open questions: [docs/discovery.md](docs/discovery.md)
-- How to set up, run and deploy: [docs/instructions.md](docs/instructions.md)
-- What the TMS really does: [docs/tms_notes.md](docs/tms_notes.md)
+- **Ops console:** `/ops` on the live app. The password is in the submission form, not in this repository.
+- **Try it as a customer:** in the console, open **Demo: create a test shipment**, press **Create and open**, then **Open the customer's chat**, on a phone if you like.
+- **Evaluator endpoints:** `POST /api/eval/conversations` with `{"awb", "tms_api_key"}`, then `POST /api/eval/conversations/{id}/messages` with `{"text"}`.
+
+Phases 0 to 9 of [docs/plan.md](docs/plan.md) are built. Phase 10, the bonus voice call, is not. Two Phase 9 items need people and are still open: a native Hindi speaker and a native Tamil speaker reading every template ([docs/template_review.md](docs/template_review.md)), and a backup demo video.
+
+## How it works
+
+```
+                      poll the feed, new NDRs first
+   Dellivery TMS  ─────────────────────────────────►  background job (src/jobs.py)
+   (sandbox)                                            opens chats, one reminder, then the desk,
+      ▲                                                 retries writes left pending
+      │ write once, with a saved                           │
+      │ idempotency key, after a clear yes                 ▼
+   tms_client.py  ◄──────────────────────  handle_message()  (src/conversation.py)
+   rate limit per key,                       1. lock the chat, save the message
+   retries, lost responses                   2. STOP first, then abuse
+                                             3. dates, slots, pincode and address read locally
+   customer's phone ── /chat/<token> ──►     4. still unclear: mask, then Gemini returns JSON only
+   evaluators ──────── /api/eval/* ────►     5. state machine, brand rules, checks, summary
+                                             6. reply from a template, in the customer's language
+                                                           │
+                                                           ▼
+                                        Postgres ──► ops console /ops: takeover, desk bookings,
+                                                     review flags, metrics
+```
+
+The rules that never break:
+- **Code decides, the LLM only extracts.** Gemini turns a masked message into JSON. Code validates it, picks the reply from templates and writes to the TMS. Gemini never writes text a customer sees.
+- **No customer data reaches the LLM or the logs.** Phone numbers, addresses, names, UPI ids and chat links are parsed or masked locally first, and an answer to an address question never goes to Gemini at all.
+- **No write without a clear yes** to the summary just shown, and **no double bookings**: every write is saved with its idempotency key before it is sent, and every retry reuses it.
+- **"Done" only once the TMS confirms.** If it does not answer, the bot says the team will confirm, and the job retries.
+- **No promises** of a refund, discount or free delivery, from the bot or from the desk.
+- **STOP is final**: acted on first, in every state, and that customer gets nothing more.
+- **A booking comes before ending a chat.** A rude customer who still names a day, gives an address or asks to pay online is answered, and the chat is flagged for the desk to read. Only abuse with nothing else in it ends the chat.
+
+Stack: Python 3.12, FastAPI, Postgres with plain SQL, Gemini Flash-Lite, and one React app for the customer chat and the ops console. It runs as one container on Railway. No agent framework: the state machine is plain code in one file, so it can be read top to bottom.
+
+## Brand settings
+
+Each brand's tone, languages and allowed actions come from the `brand_config` table ([scripts/brands.sql](scripts/brands.sql)). A brand with no row gets the defaults: friendly, all four languages, every action. The bot never offers an action its brand does not allow; if the customer asks for one, the chat goes to the desk, which may still book anything. Two demo brands behave differently. These are our demo values, not the client's:
+
+| The same customer | Lenskart Lite: formal, no Tamil, no returns by the bot | Sugar Cosmetics: friendly, all languages, cash only |
+|---|---|---|
+| Opening, cash not ready | "Dear Asha, ... Would you like to pay online instead? Or tell us a day to come again with cash." | "Hi Asha, ... When should we come again with the cash? We can come ..." |
+| "Can I pay online?" | "Please confirm: Pay online instead of cash" | "Sure. Someone from our team will contact you." The desk gets the chat. |
+| Refused at the door: "I don't want it" | "Certainly. A member of our team will contact you." The desk gets the chat. | "Please confirm: Return the order to the seller" |
+| Writes in Tamil | answered in English | answered in Tamil |
+
+The sandbox gives every NDR it creates the brand Wakefit, so to see these live, pick the brand in the console's demo panel: it opens an NDR of that brand from the TMS feed.
 
 ## Eval results
 
-`python -m evals.run_samples` replays each conversation against a fake TMS and checks what the TMS holds afterwards: the right booking, address or payment change, and nothing else. Last run 2026-12-26 ([docs/instructions.md](docs/instructions.md), step 13):
+`python -m evals.run_samples` replays each conversation against a fake TMS and checks what the TMS holds afterwards: the right booking, address or payment change, and nothing else. Last run 2026-12-26:
 
 | Set | Gemini off | Gemini on | LLM cost per rescued shipment |
 |---|---|---|---|
 | Client's 300 samples | 300 of 300 | 300 of 300 | ₹0.028 ($0.00031) |
-| Our 64 hard cases | 64 of 64 | 64 of 64 | ₹0.022 ($0.00025) |
+| Our 74 hard cases | 74 of 74 | 74 of 74 | ₹0.023 ($0.00027) |
 
-In every run: 0 double bookings, 0 bookings the customer did not agree to, 0 replies with promise words, 0 messages after STOP. "Rescued" means a re-attempt confirmed in the TMS, as the console counts it. The cost is Gemini alone; real use would add WhatsApp and staff costs. Gemini was called for 18% of sample messages: the local rules settle the rest.
+In every run: 0 double bookings, 0 bookings the customer did not agree to, 0 replies with promise words, 0 messages after STOP. "Rescued" means a re-attempt confirmed in the TMS. The cost is Gemini alone; real use would add WhatsApp and staff costs. Gemini was called for 18% of sample messages: the local rules settle the rest.
+
+`python -m evals.run_live <url>` plays the same cases against the deployed app and the real TMS sandbox, through the evaluator endpoints. Last run, Sunday 27 Dec 2026 at 00:01 IST, against the live app as deployed from commit 9e7d49c (before the brand settings and the H49 fix), with its own Gemini setting:
+
+| Set | Passed | Skipped, and why |
+|---|---|---|
+| Client's 300 samples | 265 of 265 | 35: 21 where the customer never replies, since eval chats get no reminders; 14 that name today or a weekday, which the real clock cannot replay |
+| Our 74 hard cases | 55 of 55 | 19: 9 that need the eval's fixed day, 9 brand cases, since the sandbox makes only Wakefit NDRs, and 1 that names a weekday |
+
+Again 0 double bookings, 0 bookings the customer did not agree to, 0 promise words and 0 messages after STOP. The run took 8 minutes; the sandbox's occasional 500s were retried and every one recovered.
 
 What the numbers do not show:
-- The samples are not a blind test. The local rules were written against them (Phase 3), and they hold only 130 distinct scripts.
-- The hard cases cover what the samples lack: Sunday, today and more than 3 days ahead, an unserviceable pincode, changes of mind, two asks in one message, a reason that differs from the courier's, addresses in Hindi and Tamil script, a language switch, discount tricks, and rude customers who still want the parcel. The first 56 were written before any fix, and the first runs of both sets found 6 bugs, each now fixed with a test. The 8 rude-customer cases were added with that change.
-- The fake TMS answers like the sandbox did when we tested it (`docs/tms_notes.md`), not like the real one under load. Retries and lost responses are covered by the tests in `tests/test_writes.py`.
+- The samples are not a blind test. The local rules were written against them, and they hold only 130 distinct scripts.
+- The hard cases cover what the samples lack: Sunday, today and more than 3 days ahead, an unserviceable pincode, changes of mind, two asks in one message, a reason that differs from the courier's, addresses in Hindi and Tamil script, a language switch, discount tricks, rude customers who still want the parcel, and the two demo brands. The first 56 were written before any fix. The first runs found 6 bugs, and a later run with Gemini on found one more: Gemini sometimes called a refund demand off topic, so the bot did not say it cannot promise one. Each is now fixed with a test.
+- The fake TMS answers like the sandbox did when we tested it ([docs/tms_notes.md](docs/tms_notes.md)), not like the real one under load. Retries and lost responses are covered by `tests/test_writes.py`.
 
-## How it is built
+## Run it yourself
 
-- **Code decides, the LLM only extracts.** Gemini turns a masked customer message into JSON. Code validates it, picks the reply from templates and writes to the TMS.
-- **No customer data reaches the LLM.** Phone numbers, addresses and names are parsed or masked locally first.
-- **No double bookings.** Every TMS write is saved with its idempotency key before it is sent, and every retry reuses that key.
-- **STOP is final.** An opt-out is honoured at once, and that customer gets no more messages.
-- **A booking comes before ending a chat.** A rude customer who still names a day, gives an address or asks to pay online is not cut off: the bot carries on and flags the chat for the desk to read. Abuse with nothing else in it ends the chat politely.
+You need Python 3.12, Node 22, PostgreSQL 17, and the TMS sandbox address from the client pack. Commands are for macOS or Linux; [docs/instructions.md](docs/instructions.md) has the Windows ones and what each command should print.
 
-Stack: Python 3.12, FastAPI, Postgres, Gemini Flash-Lite, and React for the customer chat and the ops console. It runs as one container on Railway.
+1. Install:
+   ```bash
+   python3.12 -m venv .venv && source .venv/bin/activate
+   pip install -r requirements.txt
+   cp .env.example .env
+   ```
+2. In `.env`, set `TMS_BASE_URL` to the sandbox address. Make your own sandbox key and put its `api_key` in `.env` as `TMS_API_KEY`:
+   ```bash
+   curl -X POST "<TMS_BASE_URL>/v1/sandbox/tenants" -H "Content-Type: application/json" -d '{"name":"ndr-agent-dev"}'
+   ```
+3. Make a database with `psql -U postgres -c "CREATE DATABASE dellivery_ndr"`, then fill in `.env`:
+   - `OWNER_DATABASE_URL`: `postgresql://postgres:<postgres password>@localhost:5432/dellivery_ndr`
+   - `DATABASE_URL`: `postgresql://ndr_app:<a new password>@localhost:5432/dellivery_ndr`
+   - `TEST_DATABASE_URL`: `postgresql://postgres:<postgres password>@localhost:5432/postgres`
+   - `KEY_ENCRYPTION_SECRET` and `SESSION_SECRET`: each the output of `python -c "import secrets; print(secrets.token_urlsafe(32))"`
+   - `OPS_PASSWORD`: at least 12 characters. `OPS_CONTACT`: the contact shown to customers. `EVAL_HOOKS_ENABLED=true` to turn on `/api/eval/*`.
+   - `GEMINI_API_KEY` and `GEMINI_MODEL` are optional. Without them the app runs on its local rules and keyword fallback.
+
+   Then create the tables, the limited `ndr_app` role and the brand settings:
+   ```bash
+   python -m scripts.setup_db
+   ```
+   Expected: `Tables and role ready. The app logs in as ndr_app.`
+4. Test: `pytest -q`. Expected: every test passes. Without the client's data pack in `client/`, the two tests that need it are skipped. No test calls the real TMS or Gemini.
+5. Build the React app and start everything on one URL:
+   ```bash
+   (cd frontend && npm ci && npm run build)
+   uvicorn src.main:app
+   ```
+   Open http://127.0.0.1:8000/ops, log in with `OPS_PASSWORD`, and use the demo panel as above. The background job starts with the app: on a new key it first stores the 2,000-NDR feed, which takes about 2.5 minutes.
+6. Evals: `python -m evals.run_samples` (add `--gemini` to use Gemini), and `python -m evals.run_live <url>` against a deployed app.
+
+Deploying to Railway: [docs/instructions.md](docs/instructions.md), step 12. GitHub Actions runs `pytest` and the React build on every push ([.github/workflows/tests.yml](.github/workflows/tests.yml)).
+
+## Known limits
+
+- **Web chat, not WhatsApp.** The customer's link would be sent by SMS or WhatsApp; that sending is not built. Proactive messages and reminders are stored and shown in the chat and the console.
+- **One process.** The background job and the per-chat locks live in one container with one replica. A second copy would not double-book, because the idempotency keys are in Postgres, but only one copy runs the job.
+- **Local address parsing.** Addresses are read by rules, not by Gemini, to keep them away from the LLM. Unusual layouts make the bot ask for each part in turn.
+- **Templates are not yet checked by native speakers** of Hindi and Tamil.
+- **Brand settings are demo values.** The real ones must come from Dellivery and each brand.
+- **The sandbox, not production.** Every created sandbox NDR has the same customer and brand, and during one afternoon (2026-12-26) the sandbox refused every write. The bot then left bookings pending and the job retried them ([docs/tms_notes.md](docs/tms_notes.md)).
+- **Evaluator conversations get no reminders**, as the eval contract does not ask for them. Reminders run only for chats the job opens.
+
+## Documents
+
+- The problem, users, metrics, risks and open questions: [docs/discovery.md](docs/discovery.md)
+- The plan, phase by phase: [docs/plan.md](docs/plan.md)
+- Every command, with what it should print: [docs/instructions.md](docs/instructions.md)
+- What the TMS really does: [docs/tms_notes.md](docs/tms_notes.md)
+- For the walkthrough: [docs/walkthrough.md](docs/walkthrough.md)
 
 ## Data
 

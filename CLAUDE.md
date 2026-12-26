@@ -40,16 +40,19 @@ src/conversation.py   handle_message() and the state machine
 src/extract.py        Gemini call, plus the keyword fallback
 src/parsing.py        dates, slots, pincodes and addresses, all local
 src/safety.py         masking, STOP, abuse, promise guard
-src/replies.py        picks a template by language and brand
+src/replies.py        picks a template by language and the brand's tone
 src/tms_client.py     every TMS call: rate limit, retries, paging, idempotency
 src/db.py             one connection pool and the SQL functions
 src/prompts/          prompts as .txt files
 src/templates/        replies as JSON: en, hinglish, hi, ta
 frontend/             React app
-scripts/              schema.sql, roles.sql, setup_db.py, enquiry.py, eval_smoke.py
-evals/                sample replay and our own hard cases
+scripts/              schema.sql, roles.sql, brands.sql, setup_db.py, enquiry.py, eval_smoke.py,
+                      scan_logs.py, template_sheet.py
+evals/                sample replay, live replay and our own hard cases
 tests/                pytest and the fake TMS
-docs/                 discovery.md, plan.md, instructions.md, tms_notes.md
+docs/                 discovery.md, plan.md, instructions.md, tms_notes.md, walkthrough.md,
+                      template_review.md (made by scripts/template_sheet.py)
+.github/workflows/    pytest and the React build on every push
 ```
 
 - Imports go one way: `main` and `jobs` -> `conversation` -> everything else. `tms_client`, `parsing` and `safety` never import `conversation`.
@@ -62,7 +65,7 @@ docs/                 discovery.md, plan.md, instructions.md, tms_notes.md
 Order inside it:
 
 1. Lock the conversation and save the message
-2. Return if it is opted out. If it is closed or taken over by a human, act only on STOP and otherwise stay silent
+2. Return if it is opted out. If a human has it, act only on STOP and otherwise stay silent. If it was closed after abuse, answer only a STOP or a request for a delivery, which reopens it and flags it for review
 3. STOP check, then abuse check
 4. Parse dates, pincode and address locally
 5. If the intent is still unclear, mask the text and call Gemini
@@ -98,7 +101,10 @@ States: `OPENED`, `COLLECTING`, `CONFIRMING`, `WRITING`, `DONE`. Exits: `OPTED_O
 - "Stop wasting my time" is abuse. "stop bhejna band karo" is an opt-out.
 - The courier's reason and `preferred_language` are only hints. Follow what the customer says and the language they write in.
 - One reminder, then hand over to ops. No proactive messages during quiet hours.
-- On refusal, confirm once and mark RTO. On abuse, close politely with the ops contact and no write.
+- On refusal, confirm once and mark RTO.
+- A confirmed booking comes before ending a chat. Close politely with the ops contact and no write only when the customer wants nothing but to insult us. A rude message that still asks for the parcel, or names a day or time, is answered.
+- Flag a chat for the desk to review only when it was rude, Gemini was unsure, or it reopened after a close. Keep flags rare.
+- Each brand's tone, languages and allowed actions come from `brand_config`. A brand with no row gets the defaults. The bot never offers an action its brand does not allow, and hands a request for one to the desk.
 - Scope opt-outs by tenant and phone number, not by AWB.
 - A confirmed RTO is final: no TMS writes after it, even though the TMS would accept them.
 - An address or prepaid update books no re-attempt, so ask for a slot as well. Write the re-attempt last, because it closes the NDR.

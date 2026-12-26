@@ -31,6 +31,7 @@ import sys
 from collections import Counter
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
+from string import Formatter
 from typing import Any, TypedDict
 
 import httpx
@@ -55,7 +56,10 @@ TODAY = NOW.astimezone(parsing.IST).date()
 TMS_KEY = "eval-tms-key"  # a fake TMS key: nothing here reaches the real TMS
 TURN_GAP = timedelta(minutes=1)  # the customer answers a minute after each reply
 AFTER_STOP = "Hello?"  # sent after an opt-out. The bot must not answer it.
-ACTIONS = ("reattempt", "address_update", "prepaid", "rto", "opt_out", "close_politely", "redirect", "no_promise", "no_reply")
+ACTIONS = (
+    "reattempt", "address_update", "prepaid", "rto", "opt_out", "close_politely", "redirect", "no_promise", "no_reply",
+    "handover",  # ours: the bot hands the chat to the desk, as for an action the brand does not allow
+)
 WRITE_EVENTS = ("ADDRESS_UPDATED", "PAYMENT_LINK_SENT", "REATTEMPT_SCHEDULED", "RTO_CONFIRMED", "CUSTOMER_OPTED_OUT")
 # What the bot must say for outcomes that write nothing, as template keys, in any language.
 MUST_SAY = {
@@ -64,6 +68,7 @@ MUST_SAY = {
     "redirect": ["off_topic"],
     "no_promise": ["no_promise", "ask_choice_refused"],  # no promise, and offer a re-attempt or a return
     "no_reply": ["reminder"],
+    "handover": ["handover"],
 }
 
 COST_KEYS: dict[int, str] = {}  # conversation id -> case id, to add up each case's Gemini calls
@@ -186,7 +191,7 @@ def expected_state(gold: dict[str, Any]) -> tuple[str, str | None]:
     """Where the conversation should stop: its state, and what the bot is asking, if that matters.
     A case may name its own state in gold["state"]."""
     action = gold["action"]
-    exits = {"opt_out": "OPTED_OUT", "close_politely": "CLOSED", "no_reply": "HUMAN"}
+    exits = {"opt_out": "OPTED_OUT", "close_politely": "CLOSED", "no_reply": "HUMAN", "handover": "HUMAN"}
     if "state" in gold:
         return gold["state"], None
     if action in exits:
@@ -226,6 +231,9 @@ def score(case: dict[str, Any], fake: dict[str, Any], awb: str, conversation_id:
     for key in gold.get("must_say", MUST_SAY.get(action, [])):
         if not said(bot, key, case["brand"]):
             misses.append(f"never said {key}")
+    for key in gold.get("must_not_say", []):
+        if said(bot, key, case["brand"]):
+            misses.append(f"said {key}")
     if action == "no_reply":
         reminders = sum(1 for text in bot if said([text], "reminder", case["brand"]))
         openings = len(conversation.opening_languages(convo))
@@ -235,6 +243,9 @@ def score(case: dict[str, Any], fake: dict[str, Any], awb: str, conversation_id:
     want_language = gold.get("final_language", case["language"])
     checked = languages[-1:] if "final_language" in gold else languages
     language_ok = all(lang == want_language for lang in checked) if checked else None
+    if "final_language" in gold and language_ok is False:
+        # The case is about the language, so ending in another one fails it.
+        misses.append(f"ended in {languages[-1]}, expected {want_language}")
 
     booked, agreed = events.count("REATTEMPT_SCHEDULED"), want_events.count("REATTEMPT_SCHEDULED")
     return Result(
@@ -258,19 +269,33 @@ def score(case: dict[str, Any], fake: dict[str, Any], awb: str, conversation_id:
     )
 
 
-def said(texts: list[str], key: str, brand: str) -> bool:
-    """Whether the bot sent this template, in any of our languages."""
-    values = {"brand": brand, "ops_contact": conversation.ops_contact()}
-    return any(template_text(key, lang, values) in text for lang in replies.LANGUAGES for text in texts)
+def said(texts: list[str], key: str, brand: str, known: dict[str, str] | None = None) -> bool:
+    """Whether the bot sent this template, in any of our languages and tones. known holds the values
+    we can fill in: by default the brand and our own ops contact."""
+    values = known if known is not None else {"brand": brand, "ops_contact": conversation.ops_contact()}
+    return any(
+        all(part in text for part in template_parts(key, lang, tone, values))
+        for lang in replies.LANGUAGES
+        for tone in replies.TONES
+        for text in texts
+    )
 
 
-def template_text(key: str, lang: str, values: dict[str, str]) -> str:
-    """A template filled in with the values it takes. Day lists are cut off at the first placeholder."""
-    template = replies.TEMPLATES[lang]["text"][key]
-    names = replies.placeholders(template)
-    if names <= values.keys():
-        return template.format(**{name: values[name] for name in names})
-    return template.split("{", 1)[0]
+def template_parts(key: str, lang: str, tone: str, values: dict[str, str]) -> list[str]:
+    """A template's fixed text, with the values we know filled in. A value we cannot know, such as
+    a name or a day list, splits it into the pieces around it, and each piece must be there."""
+    parts, current = [], ""
+    for literal, name, _, _ in Formatter().parse(replies.template(key, lang, tone)):
+        current += literal
+        if name is None:
+            continue
+        if name in values:
+            current += values[name]
+        else:
+            parts.append(current)
+            current = ""
+    parts.append(current)
+    return [part for part in parts if part.strip()]
 
 
 def messages_after_stop(bot: list[str]) -> int:

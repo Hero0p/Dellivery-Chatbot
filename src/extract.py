@@ -170,6 +170,10 @@ def understand(text: str, customer_name: str | None = None, allow_llm: bool = Tr
             asked = keyword_intent(text, result)
             if asked in (Intent.PAY_ONLINE.value, Intent.ASKS_DISCOUNT.value):
                 result["intent"] = asked
+        # A refund or discount word is plain to see, and the answer to it must always be that we cannot
+        # promise one. Gemini sometimes calls such a message off topic, so the word list wins there.
+        if result["intent"] in (Intent.OFF_TOPIC.value, Intent.UNCLEAR.value) and keyword_intent(text, result) == Intent.ASKS_DISCOUNT.value:
+            result["intent"] = Intent.ASKS_DISCOUNT.value
         # Latin script could be English or Hinglish; Gemini tells those apart better than a word list.
         if extraction.language and result["language"] == "en":
             result["language"] = extraction.language

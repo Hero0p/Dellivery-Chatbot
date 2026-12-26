@@ -9,6 +9,7 @@ import {
   REASONS,
   SENDERS,
   SLOTS,
+  brandSettings,
   conversationStatus,
   eventDetail,
   eventLabel,
@@ -127,6 +128,7 @@ function Shipment({ convo }) {
     ["Courier's note", raw.courier_remark],
     ["Language hint", LANGUAGES[customer.preferred_language] || customer.preferred_language],
     ["Items", (raw.items || []).map((item) => `${item.name} × ${item.qty}`).join(", ")],
+    ["Brand settings", brandSettings(convo.brand_settings)],
     ["LLM", convo.llm.calls ? `${convo.llm.calls} calls, $${Number(convo.llm.cost_usd).toFixed(4)}` : "No calls"],
   ].filter(([, value]) => value);
 

@@ -9,6 +9,7 @@ import threading
 from datetime import date, datetime, timezone
 from typing import Any
 
+import psycopg
 import pytest
 
 from src import conversation, db, parsing, replies, safety
@@ -600,3 +601,106 @@ def test_after_a_close_an_apology_with_a_day_is_answered(tms: dict[str, Any]) ->
     send(chat, "You people are useless idiots")
     assert send(chat, "sorry for abusing i want it on sunday").startswith(text("day_too_far", "en"))
     assert state(chat) == "COLLECTING" and review(chat) == (True, "REOPENED")
+
+
+# ==========================================
+# 10. BRAND SETTINGS (brand_config)
+# ==========================================
+ALL_LANGUAGES = ["en", "hinglish", "hi", "ta"]
+ALL_ACTIONS = ["reattempt", "address", "prepaid", "rto"]
+
+
+def add_brand(brand: str, tone: str = "friendly", languages: list[str] = ALL_LANGUAGES, actions: list[str] = ALL_ACTIONS) -> None:
+    with db.connection() as conn:
+        conn.execute(
+            "INSERT INTO brand_config (brand, tone, languages, allowed_actions) VALUES (%s, %s, %s, %s)",
+            (brand, tone, languages, actions),
+        )
+
+
+def open_brand_chat(fake: dict[str, Any], brand: str, reason: str = "CUSTOMER_NOT_REACHABLE", language: str | None = "en", city: str = "Pune") -> tuple[int, str, list[str]]:
+    ndr = fake_tms.add_ndr(fake, reason=reason, language=language, city=city)
+    ndr["brand"] = fake["shipments"][ndr["awb"]]["brand"] = brand
+    started = conversation.start_for_eval(ndr["awb"], KEY, NOW)
+    return started["conversation_id"], ndr["awb"], started["messages"]
+
+
+def timeline(conversation_id: int) -> list[dict[str, Any]]:
+    return conversation.desk_view(conversation_id, NOW)["timeline"]
+
+
+def test_a_brand_with_no_settings_gets_the_defaults(tms: dict[str, Any]) -> None:
+    chat, _, opening = open_brand_chat(tms, "boAt", reason="COD_NOT_READY")
+    assert opening[0].startswith("Hi Test Customer,") and "pay online" in opening[0]
+    assert conversation.desk_view(chat, NOW)["brand_settings"] == {"tone": "friendly", "languages": ALL_LANGUAGES, "allowed_actions": ALL_ACTIONS}
+
+
+def test_a_formal_brand_greets_and_thanks_formally(tms: dict[str, Any]) -> None:
+    add_brand("Formal Co", tone="formal")
+    chat, _, opening = open_brand_chat(tms, "Formal Co")
+    assert opening[0].startswith("Dear Test Customer, this is Dellivery, about your Formal Co order.")
+    send(chat, "Tomorrow evening")
+    send(chat, "Yes")
+    assert send(chat, "Thanks") == replies.render("done_ack", "en", "formal") == "Thank you. Your request is complete."
+
+
+def test_a_cash_only_brand_never_offers_online_payment(tms: dict[str, Any]) -> None:
+    add_brand("Cash Co", actions=["reattempt", "address", "rto"])
+    chat, awb, opening = open_brand_chat(tms, "Cash Co", reason="COD_NOT_READY")
+    assert opening == [replies.render("open_cod_cash", "en", greeting="Hi Test Customer,", brand="Cash Co", amount="999",
+                                      days=replies.format_days(parsing.bookable_days(NOW), NOW, "en"))]
+    assert "online" not in opening[0]
+    assert conversation.chat_view(chat, NOW)["quick_replies"][0] == "Today"  # day buttons, not yes and no
+    # Asked anyway, the desk takes it: the bot writes nothing the brand does not allow.
+    assert send(chat, "Can I pay online?") == text("handover", "en")
+    assert state(chat) == "HUMAN" and posts(tms) == [] and events(tms, awb) == []
+    assert any(event["type"] == "NOT_ALLOWED_FOR_BRAND" and event["details"] == {"actions": ["prepaid"]} for event in timeline(chat))
+
+
+def test_a_cash_only_brand_still_books_a_day_with_cash(tms: dict[str, Any]) -> None:
+    add_brand("Cash Co", actions=["reattempt", "address", "rto"])
+    chat, awb, _ = open_brand_chat(tms, "Cash Co", reason="COD_NOT_READY")
+    assert send(chat, "Tomorrow evening").startswith("Please confirm:")
+    assert send(chat, "Yes") == booked("en", TOMORROW, "evening")
+    assert events(tms, awb) == ["REATTEMPT_SCHEDULED"]
+
+
+def test_a_brand_without_returns_hands_a_refusal_to_the_desk(tms: dict[str, Any]) -> None:
+    add_brand("Keep Co", actions=["reattempt", "address", "prepaid"])
+    chat, awb, _ = open_brand_chat(tms, "Keep Co", reason="CUSTOMER_REFUSED", language="hi", city="Delhi")
+    assert send(chat, "नहीं चाहिए, वापस भेज दो") == text("handover", "hi")
+    assert state(chat) == "HUMAN" and events(tms, awb) == []
+    assert conversation.desk_view(chat, NOW)["needs_human"]
+    assert any(event["type"] == "NOT_ALLOWED_FOR_BRAND" and event["details"] == {"actions": ["rto"]} for event in timeline(chat))
+    assert send(chat, "Hello?") == ""  # with the desk now, so the bot stays silent
+
+
+def test_the_desk_may_still_book_what_the_brand_does_not_let_the_bot_do(tms: dict[str, Any]) -> None:
+    add_brand("Keep Co", actions=["reattempt", "address", "prepaid"])
+    chat, awb, _ = open_brand_chat(tms, "Keep Co", reason="CUSTOMER_REFUSED")
+    send(chat, "I don't want it")
+    conversation.take_over(chat, NOW)
+    assert "rto" in conversation.desk_view(chat, NOW)["can_book"]
+    assert conversation.desk_booking(chat, "rto", {}, NOW)["status"] == "CONFIRMED"
+    assert events(tms, awb) == ["RTO_CONFIRMED"]
+
+
+def test_a_brand_writes_only_in_its_own_languages(tms: dict[str, Any]) -> None:
+    add_brand("North Co", languages=["en", "hi"])
+    # A Tamil hint opens in English, the brand's first language. Hinglish is answered in Hindi.
+    chat, _, opening = open_brand_chat(tms, "North Co", language="ta", city="Chennai")
+    assert len(opening) == 1 and opening[0].startswith("Hi Test Customer,")
+    assert send(chat, "நாளை மாலை வாருங்கள்").startswith("Please confirm:")
+    assert db.get_conversation(chat)["language"] == "en"
+    assert send(chat, "Nahi, kal subah aa jao").startswith(text("confirm_intro", "hi"))
+    assert db.get_conversation(chat)["language"] == "hi"
+    # With no hint, a Chennai customer would get English and Tamil. This brand writes no Tamil.
+    _, _, no_hint = open_brand_chat(tms, "North Co", language=None, city="Chennai")
+    assert len(no_hint) == 1 and no_hint[0].startswith("Hi Test Customer,")
+
+
+def test_brand_config_takes_only_values_the_code_knows(tms: dict[str, Any]) -> None:
+    for row in (("Bad Tone", "shouty", ALL_LANGUAGES, ALL_ACTIONS), ("Bad Lang", "friendly", ["fr"], ALL_ACTIONS),
+                ("No Lang", "friendly", [], ALL_ACTIONS), ("Bad Action", "friendly", ALL_LANGUAGES, ["refund"])):
+        with pytest.raises(psycopg.errors.CheckViolation):
+            add_brand(*row)

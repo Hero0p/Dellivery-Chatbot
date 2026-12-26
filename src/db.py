@@ -163,14 +163,20 @@ def start_conversation(shipment_id: int, proactive: bool = False) -> int:
     return row["id"]
 
 
+# The brand's row in brand_config. All three are NULL when the brand has none: conversation.py then
+# uses the defaults.
+BRAND_COLUMNS = " b.tone AS brand_tone, b.languages AS brand_languages, b.allowed_actions AS brand_actions"
+BRAND_JOIN = " LEFT JOIN brand_config b ON b.brand = s.brand"
+
+
 def get_conversation(conversation_id: int) -> dict[str, Any] | None:
     """The conversation with what it needs from its shipment. raw is the NDR as the TMS sent it."""
     with connection() as conn:
         return conn.execute(
             "SELECT c.id, c.state, c.language, c.draft, c.asking, c.proactive, c.remind_at, c.reminded,"
             " c.taken_over_at, s.id AS shipment_id, s.tenant_id, s.awb,"
-            " s.reason, s.brand, s.phone, s.language AS language_hint, s.raw"
-            " FROM conversations c JOIN shipments s ON s.id = c.shipment_id WHERE c.id = %s",
+            " s.reason, s.brand, s.phone, s.language AS language_hint, s.raw," + BRAND_COLUMNS +
+            " FROM conversations c JOIN shipments s ON s.id = c.shipment_id" + BRAND_JOIN + " WHERE c.id = %s",
             (conversation_id,),
         ).fetchone()
 
@@ -554,6 +560,26 @@ def console_filter_options() -> dict[str, list[str]]:
         }
 
 
+def configured_brands() -> list[str]:
+    """The brands with their own settings, for the console's demo button."""
+    with connection() as conn:
+        return [row["brand"] for row in conn.execute("SELECT brand FROM brand_config ORDER BY brand").fetchall()]
+
+
+def unopened_shipment(tenant_id: int, brand: str, reason: str, language: str) -> str | None:
+    """The AWB of a saved NDR of this brand and reason with no conversation and no opt-out yet,
+    in this language if there is one. Used to demo a brand the sandbox cannot create."""
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT s.awb FROM shipments s WHERE s.tenant_id = %s AND s.brand = %s AND s.reason = %s"
+            " AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.shipment_id = s.id)"
+            f" AND NOT {OPTED_OUT_SQL}"
+            " ORDER BY s.language IS NOT DISTINCT FROM %s DESC, s.id LIMIT 1",
+            (tenant_id, brand, reason, language),
+        ).fetchone()
+    return row["awb"] if row else None
+
+
 def console_conversation(conversation_id: int) -> dict[str, Any] | None:
     """One conversation for the desk: its chat, the NDR, our timeline and the TMS writes.
     Nothing here holds a TMS key, and the idempotency keys are left out as well."""
@@ -562,8 +588,8 @@ def console_conversation(conversation_id: int) -> dict[str, Any] | None:
             "SELECT c.id, c.state, c.language, c.draft, c.asking, c.proactive, c.remind_at, c.reminded,"
             " c.taken_over_at, c.needs_review, c.review_reason, c.token, c.created_at, c.updated_at,"
             " s.id AS shipment_id, s.awb, s.brand, s.reason,"
-            f" s.language AS language_hint, s.raw, {OPTED_OUT_SQL} AS opted_out"
-            " FROM conversations c JOIN shipments s ON s.id = c.shipment_id WHERE c.id = %s",
+            f" s.language AS language_hint, s.raw, {OPTED_OUT_SQL} AS opted_out," + BRAND_COLUMNS +
+            " FROM conversations c JOIN shipments s ON s.id = c.shipment_id" + BRAND_JOIN + " WHERE c.id = %s",
             (conversation_id,),
         ).fetchone()
         if convo is None:

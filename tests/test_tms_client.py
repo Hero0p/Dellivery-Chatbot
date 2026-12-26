@@ -99,7 +99,7 @@ def test_get_ndr_fetches_one_awb_without_paging(fake: dict[str, Any]) -> None:
 
 
 def test_check_pincode(fake: dict[str, Any]) -> None:
-    assert tms_client.check_pincode("key-A", "411001")["serviceable"] is True
+    assert tms_client.check_pincode("key-A", "411014")["serviceable"] is True
     assert tms_client.check_pincode("key-A", "999999")["serviceable"] is False
     assert tms_client.check_pincode("key-A", "41100")["valid"] is False
 

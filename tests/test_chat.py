@@ -177,3 +177,31 @@ def test_the_demo_button_says_so_when_the_sandbox_is_down(app: TestClient, fake:
     fake["plan"] = ["500"] * 10
     response = app.post("/api/ops/demo", json={"reason": "CUSTOMER_NOT_REACHABLE", "language": "en"})
     assert response.status_code == 502 and "sandbox" in response.json()["detail"]
+
+
+def test_the_demo_button_shows_a_brand_with_its_own_settings_on_an_ndr_from_the_feed(
+    app: TestClient, fake: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sandbox gives every NDR it creates one brand, so a configured brand is demoed on an NDR
+    the job saved from our own key's feed: one nobody has opened yet."""
+    monkeypatch.setenv("TMS_API_KEY", "our-own-key")
+    with db.connection() as conn:
+        conn.execute("INSERT INTO brand_config (brand, tone, allowed_actions) VALUES ('Cash Co', 'formal', '{reattempt,address,rto}')")
+    feed = [fake_tms.add_ndr(fake, reason="COD_NOT_READY", language=language) for language in ("en", "hi", "hi")]
+    for ndr in feed:
+        ndr["brand"] = fake["shipments"][ndr["awb"]]["brand"] = "Cash Co"
+    db.save_shipments(db.save_tenant("our-own-key"), feed)
+    app.post("/api/ops/login", json={"password": "a-long-test-password"})
+    assert app.get("/api/ops/conversations").json()["demo_brands"] == ["Cash Co"]
+
+    body = {"reason": "COD_NOT_READY", "language": "hi", "brand": "Cash Co"}
+    first, second = app.post("/api/ops/demo", json=body).json(), app.post("/api/ops/demo", json=body).json()
+    views = [app.get(f"/api/ops/conversations/{started['conversation_id']}").json() for started in (first, second)]
+    assert [view["awb"] for view in views] == [feed[1]["awb"], feed[2]["awb"]]  # Hindi first, never the same one twice
+    assert views[0]["brand_settings"]["tone"] == "formal"
+    assert views[0]["messages"][0]["text"].startswith("नमस्ते Test Customer जी,") and "ऑनलाइन" not in views[0]["messages"][0]["text"]
+    assert not [path for method, path, _ in fake["calls"] if method == "POST"]  # no sandbox NDR was made
+
+    app.post("/api/ops/demo", json=body)  # the English one is the last left
+    response = app.post("/api/ops/demo", json=body)
+    assert response.status_code == 409 and "feed" in response.json()["detail"]

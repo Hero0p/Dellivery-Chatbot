@@ -38,7 +38,7 @@ export default function ConversationList({ search }) {
       <h1 className="text-xl font-semibold">Conversations</h1>
 
       <Metrics metrics={metrics.data} />
-      <DemoShipment />
+      <DemoShipment brands={list.data?.demo_brands || []} />
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {FILTERS.map((filter) => (
@@ -84,9 +84,12 @@ export default function ConversationList({ search }) {
 }
 
 // A new sandbox NDR on its own test key, opened as a chat. Its page links to the customer's chat.
-function DemoShipment() {
+// A brand with its own settings is demoed on an unopened NDR from the feed instead: the sandbox
+// gives every NDR it creates the same brand.
+function DemoShipment({ brands }) {
   const [reason, setReason] = useState("CUSTOMER_NOT_REACHABLE");
   const [language, setLanguage] = useState("en");
+  const [brand, setBrand] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(null);
 
@@ -94,7 +97,7 @@ function DemoShipment() {
     setBusy(true);
     setProblem(null);
     try {
-      const { conversation_id } = await api("/api/ops/demo", { method: "POST", body: { reason, language } });
+      const { conversation_id } = await api("/api/ops/demo", { method: "POST", body: { reason, language, brand: brand || null } });
       navigate(`/ops/c/${conversation_id}`);
     } catch (failure) {
       setProblem(failure.message);
@@ -127,13 +130,25 @@ function DemoShipment() {
               ))}
             </select>
           </label>
+          <label className="space-y-1">
+            <span className="text-xs font-medium text-slate-600">Brand</span>
+            <select value={brand} onChange={(event) => setBrand(event.target.value)} className={FIELD}>
+              <option value="">Sandbox brand (new NDR)</option>
+              {brands.map((name) => (
+                <option key={name} value={name}>
+                  {name} (from the feed)
+                </option>
+              ))}
+            </select>
+          </label>
           <button type="button" onClick={create} disabled={busy} className={PRIMARY}>
             {busy ? "Creating…" : "Create and open"}
           </button>
         </div>
         <p className="text-xs text-slate-500">
-          Makes a new NDR in the TMS sandbox, on a test key of its own, and sends the opening message. Its page has the link to the
-          customer&rsquo;s chat: open it on a phone to play the customer.
+          Makes a new NDR in the TMS sandbox, on a test key of its own, and sends the opening message. A brand from the list opens an
+          NDR of that brand from the TMS feed instead, to show its own tone, languages and allowed actions. Its page has the link to
+          the customer&rsquo;s chat: open it on a phone to play the customer.
         </p>
         {problem && <Notice tone="error">{problem}</Notice>}
       </div>

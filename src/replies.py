@@ -15,6 +15,10 @@ from src import parsing
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 LANGUAGES = ("en", "hinglish", "hi", "ta")
 TEMPLATES = {lang: json.loads((TEMPLATE_DIR / f"{lang}.json").read_text(encoding="utf-8")) for lang in LANGUAGES}
+# A brand's tone (brand_config). Friendly is the "text" section as written. Formal rewords only the
+# greeting, the closing thanks and the handover, so every other template reads the same in both.
+TONES = ("friendly", "formal")
+TONE_KEYS = ("greet", "greet_name", "done_ack", "handover")
 
 
 def placeholders(text: str) -> set[str]:
@@ -31,6 +35,16 @@ def check_templates() -> None:
         for key, text in english.items():
             if placeholders(texts[key]) != placeholders(text):
                 raise RuntimeError(f"templates/{lang}.json: {key} has placeholders {placeholders(texts[key])}, en.json has {placeholders(text)}")
+    for lang in LANGUAGES:
+        tones = TEMPLATES[lang].get("tones", {})
+        if set(tones) != set(TONES[1:]):
+            raise RuntimeError(f"templates/{lang}.json has tones {sorted(tones)}, expected {list(TONES[1:])}")
+        for tone, texts in tones.items():
+            if set(texts) != set(TONE_KEYS):
+                raise RuntimeError(f"templates/{lang}.json: the {tone} tone rewords {sorted(texts)}, expected {list(TONE_KEYS)}")
+            for key, text in texts.items():
+                if placeholders(text) != placeholders(TEMPLATES[lang]["text"][key]):
+                    raise RuntimeError(f"templates/{lang}.json: {tone} {key} has other placeholders than the text section")
 
 
 check_templates()
@@ -39,13 +53,19 @@ check_templates()
 # ==========================================
 # 2. RENDER
 # ==========================================
-def render(key: str, language: str, **values: str) -> str:
-    """One template, filled in. Values are already in the reply language."""
-    return TEMPLATES[language]["text"][key].format(**values)
+def render(key: str, language: str, tone: str = "friendly", **values: str) -> str:
+    """One template in the brand's tone, filled in. Values are already in the reply language."""
+    return template(key, language, tone).format(**values)
 
 
-def greeting(name: str | None, language: str) -> str:
-    return render("greet_name", language, name=name) if name else render("greet", language)
+def template(key: str, language: str, tone: str = "friendly") -> str:
+    if tone != "friendly" and key in TONE_KEYS:
+        return TEMPLATES[language]["tones"][tone][key]
+    return TEMPLATES[language]["text"][key]
+
+
+def greeting(name: str | None, language: str, tone: str = "friendly") -> str:
+    return render("greet_name", language, tone, name=name) if name else render("greet", language, tone)
 
 
 # ==========================================

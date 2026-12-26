@@ -1,5 +1,6 @@
 """
-Create the tables and the limited ndr_app role, then give ndr_app its password. Safe to re-run.
+Create the tables, the limited ndr_app role and the brand settings, then give ndr_app its
+password. Safe to re-run.
 
 Reads two settings from .env:
 - OWNER_DATABASE_URL: the owner login. Used only here, never by the app.
@@ -21,14 +22,15 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 
 ROOT = Path(__file__).resolve().parent.parent
-SQL_FILES = [ROOT / "scripts" / "schema.sql", ROOT / "scripts" / "roles.sql"]
+BRANDS_SQL = ROOT / "scripts" / "brands.sql"
+SQL_FILES = [ROOT / "scripts" / "schema.sql", ROOT / "scripts" / "roles.sql", BRANDS_SQL]
 
 
 # ==========================================
 # 2. TABLES, ROLE AND PASSWORD
 # ==========================================
 def apply_sql(owner_url: str) -> None:
-    """Run schema.sql, then roles.sql, in one transaction."""
+    """Run schema.sql, roles.sql, then brands.sql, in one transaction."""
     with psycopg.connect(owner_url) as conn:
         for path in SQL_FILES:
             conn.execute(path.read_text(encoding="utf-8"))

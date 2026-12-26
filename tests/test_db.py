@@ -19,6 +19,19 @@ def test_schema_and_roles_can_be_run_again(clean_db: str) -> None:
     setup_db.apply_sql(clean_db)
 
 
+def test_the_brand_file_sets_up_two_brands_that_behave_differently(clean_db: str) -> None:
+    setup_db.apply_sql(clean_db)
+    with psycopg.connect(clean_db) as conn:
+        conn.execute("UPDATE brand_config SET tone = 'friendly' WHERE brand = 'Lenskart Lite'")  # a hand edit
+    setup_db.apply_sql(clean_db)  # puts the file's values back
+    with psycopg.connect(clean_db) as conn:
+        rows = conn.execute("SELECT brand, tone, languages, allowed_actions FROM brand_config ORDER BY brand").fetchall()
+    assert rows == [
+        ("Lenskart Lite", "formal", ["en", "hinglish", "hi"], ["reattempt", "address", "prepaid"]),
+        ("Sugar Cosmetics", "friendly", ["en", "hinglish", "hi", "ta"], ["reattempt", "address", "rto"]),
+    ]
+
+
 @pytest.mark.parametrize(
     "statement",
     [

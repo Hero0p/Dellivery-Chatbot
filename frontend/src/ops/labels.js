@@ -56,6 +56,7 @@ const EVENTS = {
   DESK_BOOKING: "Booked by the desk",
   FLAGGED_FOR_REVIEW: "Flagged for review",
   REVIEWED: "Marked reviewed",
+  NOT_ALLOWED_FOR_BRAND: "Not allowed for this brand",
 };
 
 // Tones carry meaning and always come with a word, never colour alone.
@@ -131,12 +132,25 @@ export function eventLabel(event) {
   return EVENTS[event.type] || event.type;
 }
 
+function actionList(actions) {
+  return (actions || []).map((action) => ACTIONS[action] || action).join(", ");
+}
+
+// The brand's settings from brand_config, in one line: "Formal · English, Hindi · the bot may book: ...".
+export function brandSettings(settings) {
+  if (!settings) return null;
+  const tone = settings.tone === "formal" ? "Formal" : "Friendly";
+  const languages = settings.languages.map((lang) => LANGUAGES[lang] || lang).join(", ");
+  return `${tone} · ${languages} · the bot may book: ${actionList(settings.allowed_actions) || "nothing"}`;
+}
+
 export function eventDetail(event) {
   const details = event.details || {};
   if (event.type === "STATE_CHANGED") return `${STATES[details.from] || details.from} → ${STATES[details.to] || details.to}`;
   if (event.type === "TAKEN_OVER") return `Was: ${STATES[details.from] || details.from}`;
   if (event.type === "HANDED_BACK") return `Now: ${STATES[details.to] || details.to}`;
   if (event.type === "FLAGGED_FOR_REVIEW") return REVIEW_REASONS[details.reason]?.short || details.reason;
+  if (event.type === "NOT_ALLOWED_FOR_BRAND") return `${actionList(details.actions)}: handed to the desk`;
   const action = ACTIONS[details.action] || details.action || "";
   if (event.type === "DESK_BOOKING") return `${action}: ${writeStatus(details.status).label.toLowerCase()}`;
   if (details.error) return `${action}: ${details.error}`;

@@ -4,7 +4,8 @@ States: OPENED, COLLECTING, CONFIRMING, WRITING, DONE. Exits: OPTED_OUT, CLOSED,
 The LLM only helped read the message (extract.py). Everything here is code: what to ask, when to
 write to the TMS, and which template to reply with (replies.py). The draft is the list of outcomes
 agreed so far, such as a new address and a slot. It is shown in one summary and written only after
-a clear yes to that summary.
+a clear yes to that summary. Each brand's tone, languages and allowed actions come from brand_config
+(brand_settings()): the bot writes only in the brand's languages and books only what it allows.
 
 The background job (jobs.py) calls start_proactive(), remind() and resume_writing(). The ops console
 calls take_over(), desk_message(), desk_booking() and hand_back(). They all take the same lock as a
@@ -71,10 +72,17 @@ LOCKS: dict[int, threading.Lock] = {}
 LOCKS_GUARD = threading.Lock()
 
 
+class Brand(TypedDict):
+    """A brand's settings, from brand_config (scripts/brands.sql)."""
+    tone: str                   # friendly or formal: replies.TONES
+    languages: list[str]        # the languages the bot may write in for this brand
+    allowed_actions: list[str]  # what the bot may book by itself. The desk may book anything.
+
+
 class EvalStart(TypedDict):
     conversation_id: int | None
     messages: list[str]
-    error: str | None  # NDR_NOT_FOUND or TMS_UNAVAILABLE
+    error: str | None  # NDR_NOT_FOUND, TMS_UNAVAILABLE, or for a demo NO_SHIPMENT
 
 
 class DeskAnswer(TypedDict):
@@ -112,11 +120,20 @@ def start_for_eval(awb: str, tms_api_key: str, now: datetime | None = None) -> E
     return EvalStart(conversation_id=conversation_id, messages=open_conversation(conversation_id, now), error=None)
 
 
-def start_demo(reason: str, language: str, now: datetime | None = None) -> EvalStart:
+def start_demo(reason: str, language: str, brand: str | None = None, now: datetime | None = None) -> EvalStart:
     """For the console's demo button: a new sandbox NDR, opened like an eval conversation, so a
     person can play the customer at /chat/:token. Each demo gets a fresh sandbox tenant, because
     every sandbox NDR has the same phone number (tms_notes.md) and opt-outs go by phone: on a shared
-    key, one STOP would silence every later demo."""
+    key, one STOP would silence every later demo.
+    The sandbox gives every NDR it creates the same brand, so a demo of a brand with its own settings
+    opens an NDR from our own key's feed instead, one the background job has saved and nobody has
+    opened. Those have different phone numbers, so they share the key safely."""
+    if brand:
+        api_key = os.environ.get("TMS_API_KEY", "")
+        awb = db.unopened_shipment(db.save_tenant(api_key), brand, reason, language) if api_key else None
+        if awb is None:
+            return EvalStart(conversation_id=None, messages=[], error="NO_SHIPMENT")
+        return start_for_eval(awb, api_key, now)
     try:
         api_key = tms_client.create_sandbox_tenant(f"ndr-demo-{secrets.token_hex(4)}")
         ndr = tms_client.create_sandbox_ndr(api_key, reason, language, DEMO_CUSTOMER)
@@ -161,23 +178,34 @@ def open_conversation(conversation_id: int, now: datetime | None = None) -> list
 def opening_messages(convo: dict[str, Any], now: datetime) -> list[str]:
     """The first question for this NDR's reason. The courier's reason and the language field are only
     hints: the customer's replies decide what happens and which language we use."""
-    key, asking = OPENINGS.get(convo["reason"], OPENINGS["CUSTOMER_NOT_REACHABLE"])
+    key, asking = opening(convo)
     languages = opening_languages(convo)
     convo["asking"] = asking
     convo["language"] = languages[0] if convo["language_hint"] in replies.LANGUAGES else None
     name = customer_name(convo)
     amount = convo["raw"].get("cod_amount", "")
+    tone = brand_settings(convo)["tone"]
     return [
         replies.render(
             key,
             lang,
-            greeting=replies.greeting(name, lang),
+            tone,
+            greeting=replies.greeting(name, lang, tone),
             brand=convo["brand"],
             amount=f"{amount:g}" if isinstance(amount, (int, float)) else str(amount),
             days=replies.format_days(parsing.bookable_days(now), now, lang),
         )
         for lang in languages
     ]
+
+
+def opening(convo: dict[str, Any]) -> tuple[str, str]:
+    """The first message's template and what it asks for. A brand that takes only cash is never
+    offered online payment, so its customers are asked for a day to come with the cash."""
+    key, asking = OPENINGS.get(convo["reason"], OPENINGS["CUSTOMER_NOT_REACHABLE"])
+    if key == "open_cod" and "prepaid" not in brand_settings(convo)["allowed_actions"]:
+        return "open_cod_cash", "day_slot"
+    return key, asking
 
 
 # ==========================================
@@ -225,7 +253,7 @@ def respond(convo: dict[str, Any], text: str, now: datetime) -> list[str]:
     # An answer to an address question never goes to the LLM, even masked.
     found = extract.understand(text, customer_name(convo), allow_llm=convo["asking"] not in ADDRESS_ASKS)
     record_llm_call(convo, found)
-    lang = convo["language"] = reply_language(convo["language"], found, text)
+    lang = convo["language"] = brand_language(convo, reply_language(convo["language"], found, text))
     intent = found["intent"]
 
     if convo["state"] == "CLOSED":
@@ -245,7 +273,7 @@ def respond(convo: dict[str, Any], text: str, now: datetime) -> list[str]:
     if intent == "asks_human":
         # The customer asked for a person, or Gemini read a problem only a person can sort out.
         convo["state"], convo["asking"] = "HUMAN", None
-        return [say("handover", lang)]
+        return [say("handover", lang, tone=brand_settings(convo)["tone"])]
     if found["abusive"] or found["review"]:
         # Rude but asking for the parcel, so the bot carries on; or Gemini was not sure. Kept rare.
         db.flag_for_review(convo["id"], "RUDE" if found["abusive"] else "UNSURE")
@@ -390,21 +418,22 @@ def answer_yes_no(convo: dict[str, Any], yes: bool, lang: str) -> list[str] | No
 def after_done(convo: dict[str, Any], found: extract.Understanding, text: str, lang: str, now: datetime) -> list[str]:
     """After the final outcome is in the TMS. Thanks or a repeated yes get a short reply and no write.
     A real change of mind starts a new decision, with new keys."""
+    thanks = say("done_ack", lang, tone=brand_settings(convo)["tone"])
     if db.rto_confirmed(convo["shipment_id"]):
         # A confirmed RTO is final, even though the TMS would accept more writes (tms_notes.md Q8).
         if gives_details(found) or found["intent"] in ("reschedule", "fix_address", "pay_online"):
             return [say("rto_final", lang, ops_contact=ops_contact())]
-        return [say("done_ack", lang)]
+        return [thanks]
     if update_draft(convo, found, text, now):
         if same_as_booked(convo):
             # "Kal shaam theek hai, thanks" after booking kal shaam: nothing has changed.
             convo["draft"] = []
-            return [say("done_ack", lang)]
+            return [thanks]
         # The TMS replaces the old booking with the new one (tms_notes.md Q3).
         return validate(convo, lang, now) + [next_step(convo, lang, now)]
     if found["intent"] == "asks_discount":
-        return [say("no_promise", lang), say("done_ack", lang)]
-    return [say("done_ack", lang)]
+        return [say("no_promise", lang), thanks]
+    return [thanks]
 
 
 def new_outcome(action: str) -> dict[str, Any]:
@@ -517,6 +546,13 @@ def missing(outcome: dict[str, Any]) -> str | None:
 def next_step(convo: dict[str, Any], lang: str, now: datetime) -> str:
     """Ask for the first missing detail. With nothing missing, show the summary to confirm."""
     convo["draft"].sort(key=lambda outcome: WRITE_ORDER.index(outcome["action"]))
+    brand = brand_settings(convo)
+    not_allowed = [outcome["action"] for outcome in convo["draft"] if outcome["action"] not in brand["allowed_actions"]]
+    if not_allowed:
+        # The brand does not let the bot do this, so a person at the desk takes the chat from here.
+        db.save_timeline_event(convo["shipment_id"], "NOT_ALLOWED_FOR_BRAND", {"actions": not_allowed})
+        convo["draft"], convo["state"], convo["asking"] = [], "HUMAN", None
+        return say("handover", lang, tone=brand["tone"])
     for outcome in convo["draft"]:
         need = missing(outcome)
         if need:
@@ -529,7 +565,7 @@ def next_step(convo: dict[str, Any], lang: str, now: datetime) -> str:
         return summary(convo["draft"], lang, now)
     # Nothing agreed yet: ask our question again.
     if convo["asking"] not in OPEN_QUESTIONS:
-        convo["asking"] = OPENINGS.get(convo["reason"], OPENINGS["CUSTOMER_NOT_REACHABLE"])[1]
+        convo["asking"] = opening(convo)[1]
     convo["state"] = "COLLECTING"
     return question(convo["asking"], None, lang, now)
 
@@ -761,6 +797,9 @@ def desk_view(conversation_id: int, now: datetime | None = None) -> dict[str, An
     # opted_out also covers a STOP on another order of this customer (opt-outs go by phone).
     convo["opted_out"] = convo["opted_out"] or convo["state"] == "OPTED_OUT"
     convo["taken_over"] = taken
+    convo["brand_settings"] = brand_settings(convo)
+    for column in ("brand_tone", "brand_languages", "brand_actions"):
+        del convo[column]
     convo["needs_human"] = convo["state"] == "HUMAN" and not taken and not convo["opted_out"]
     convo["chat_path"] = f"/chat/{convo.pop('token')}"  # the customer's link, as it would be sent to them
     convo["write_pending"] = any(write["status"] == "PENDING" for write in convo["writes"])
@@ -950,13 +989,35 @@ def ops_contact() -> str:
     return os.environ.get("OPS_CONTACT", "")
 
 
+def brand_settings(convo: dict[str, Any]) -> Brand:
+    """The brand's row in brand_config. A brand with none gets the friendly tone, every language
+    and every action."""
+    if convo["brand_tone"] is None:
+        return Brand(tone="friendly", languages=list(replies.LANGUAGES), allowed_actions=list(DESK_ACTIONS))
+    return Brand(tone=convo["brand_tone"], languages=convo["brand_languages"], allowed_actions=convo["brand_actions"])
+
+
+def brand_language(convo: dict[str, Any], lang: str) -> str:
+    """The customer's language if the brand writes in it. Otherwise Hindi for Hinglish, or the other
+    way round, and failing that the brand's first language."""
+    languages = brand_settings(convo)["languages"]
+    if lang in languages:
+        return lang
+    near = {"hi": "hinglish", "hinglish": "hi"}.get(lang)
+    return near if near in languages else languages[0]
+
+
 def opening_languages(convo: dict[str, Any]) -> list[str]:
-    """The TMS language hint if it gave one. Otherwise English and the city's likely language."""
+    """The TMS language hint if it gave one. Otherwise English and the city's likely language.
+    Either way, only languages the brand writes in."""
     hint = convo["language_hint"]
-    if hint in replies.LANGUAGES:
-        return [hint]
     regional = CITY_LANGUAGE.get((convo["raw"].get("address") or {}).get("city", ""))
-    return ["en", regional] if regional else ["en"]
+    wanted = [hint] if hint in replies.LANGUAGES else ["en", regional] if regional else ["en"]
+    languages: list[str] = []
+    for lang in wanted:
+        if brand_language(convo, lang) not in languages:
+            languages.append(brand_language(convo, lang))
+    return languages
 
 
 def customer_name(convo: dict[str, Any]) -> str | None:

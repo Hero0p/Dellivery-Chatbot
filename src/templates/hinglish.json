@@ -16,6 +16,7 @@
     "open_address": "{greeting} Dellivery se message, aapke {brand} order ke baare mein. Hamara courier aapka address nahi dhoondh paaya. Please apna poora address bhejiye: ghar ya flat number aur gali, ek landmark, aur pincode.",
     "open_cod": "{greeting} Dellivery se message, aapke {brand} order ke baare mein, ₹{amount} cash on delivery. Kya aap online pay karna chahenge? Ya bataiye kis din cash ke saath dobara aayein.",
     "open_refused": "{greeting} Dellivery se message, aapke {brand} order ke baare mein. Delivery ke time order liya nahi gaya. Kya aapko abhi bhi yeh order chahiye? Hum ise dobara deliver kar sakte hain, ya seller ko wapas bhej sakte hain.",
+    "open_cod_cash": "{greeting} Dellivery se message, aapke {brand} order ke baare mein, ₹{amount} cash on delivery. Hum cash ke liye dobara kab aayein? Hum in dinon aa sakte hain: {days}. Time: subah, dopahar ya shaam.",
     "ask_day_slot": "Kaunsa din aur time theek rahega? Hum in dinon aa sakte hain: {days}. Time: subah, dopahar ya shaam.",
     "ask_day": "Kaunsa din? Hum in dinon aa sakte hain: {days}.",
     "ask_slot": "{date} ko kis time: {slots}?",
@@ -64,5 +65,13 @@
     "chat_send": "Bhejiye",
     "chat_not_sent": "Message nahi gaya. Connection check karke dobara bhejiye.",
     "chat_team": "Dellivery team"
+  },
+  "tones": {
+    "formal": {
+      "greet": "Namaste ji,",
+      "greet_name": "Namaste {name} ji,",
+      "done_ack": "Dhanyavaad. Aapka kaam poora ho gaya hai.",
+      "handover": "Ji zaroor. Hamari team ke ek sadasya aapse sampark karenge."
+    }
   }
 }

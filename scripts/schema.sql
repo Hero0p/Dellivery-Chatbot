@@ -118,6 +118,9 @@ CREATE TABLE IF NOT EXISTS opt_outs (
     UNIQUE (tenant_id, phone)
 );
 
+-- One row per brand that differs from the defaults: the friendly tone, all four languages and every
+-- action. The rows are in scripts/brands.sql. allowed_actions are what the bot may book by itself;
+-- the NDR desk may still book anything.
 CREATE TABLE IF NOT EXISTS brand_config (
     id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     brand           text NOT NULL UNIQUE,
@@ -125,6 +128,18 @@ CREATE TABLE IF NOT EXISTS brand_config (
     languages       text[] NOT NULL DEFAULT '{en,hinglish,hi,ta}',
     allowed_actions text[] NOT NULL DEFAULT '{reattempt,address,prepaid,rto}'
 );
+-- Only values the code knows. Added this way because ADD CONSTRAINT has no IF NOT EXISTS.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'brand_config_known_values') THEN
+        ALTER TABLE brand_config ADD CONSTRAINT brand_config_known_values CHECK (
+            tone IN ('friendly', 'formal')
+            AND cardinality(languages) > 0
+            AND languages <@ '{en,hinglish,hi,ta}'
+            AND allowed_actions <@ '{reattempt,address,prepaid,rto}'
+        );
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS llm_calls (
     id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

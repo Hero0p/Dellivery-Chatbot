@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 
 import pytest
 
+from scripts import template_sheet
 from src import parsing, replies
 
 TUESDAY_10AM_IST = datetime(2026, 12, 22, 4, 30, tzinfo=timezone.utc)
@@ -42,6 +43,14 @@ def test_greeting_with_and_without_a_name() -> None:
     assert replies.greeting(None, "ta") == "வணக்கம்,"
 
 
+@pytest.mark.parametrize("lang", replies.LANGUAGES)
+def test_the_formal_tone_rewords_only_its_own_templates(lang: str) -> None:
+    for key in replies.TEMPLATES[lang]["text"]:
+        formal, friendly = replies.render(key, lang, "formal", **SAMPLE_VALUES), replies.render(key, lang, **SAMPLE_VALUES)
+        assert (formal != friendly) == (key in replies.TONE_KEYS), key
+    assert replies.greeting("Asha", "en", "formal") == "Dear Asha,"
+
+
 # ==========================================
 # 3. DATES, SLOTS AND DAY LISTS
 # ==========================================
@@ -66,3 +75,11 @@ def test_the_days_on_offer_skip_sunday_and_a_finished_today() -> None:
 def test_slots_in_each_language() -> None:
     assert replies.format_slots(["afternoon", "evening"], "hinglish") == "dopahar ya shaam"
     assert replies.format_slots(["evening"], "ta") == "மாலை"
+
+
+# ==========================================
+# 4. THE REVIEW SHEET FOR NATIVE SPEAKERS
+# ==========================================
+def test_the_review_sheet_shows_the_templates_as_they_are() -> None:
+    """docs/template_review.md is what native speakers read, so it must match the templates."""
+    assert template_sheet.SHEET.read_text(encoding="utf-8") == template_sheet.sheet(), "Run: python -m scripts.template_sheet"

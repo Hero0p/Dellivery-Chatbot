@@ -16,6 +16,7 @@
     "open_address": "{greeting} this is Dellivery, about your {brand} order. Our courier could not find your address. Please send your full address: house or flat number and street, a landmark, and the pincode.",
     "open_cod": "{greeting} this is Dellivery, about your {brand} order of ₹{amount}, cash on delivery. Would you like to pay online instead? Or tell us a day to come again with cash.",
     "open_refused": "{greeting} this is Dellivery, about your {brand} order. It was not accepted at the door. Do you still want it? We can deliver it again, or return it to the seller.",
+    "open_cod_cash": "{greeting} this is Dellivery, about your {brand} order of ₹{amount}, cash on delivery. When should we come again with the cash? We can come {days}, in the morning, afternoon or evening.",
     "ask_day_slot": "Which day and time suit you? We can come {days}, in the morning, afternoon or evening.",
     "ask_day": "Which day? We can come {days}.",
     "ask_slot": "What time on {date}: {slots}?",
@@ -64,5 +65,13 @@
     "chat_send": "Send",
     "chat_not_sent": "Not sent. Check your connection and try again.",
     "chat_team": "Dellivery team"
+  },
+  "tones": {
+    "formal": {
+      "greet": "Dear customer,",
+      "greet_name": "Dear {name},",
+      "done_ack": "Thank you. Your request is complete.",
+      "handover": "Certainly. A member of our team will contact you."
+    }
   }
 }

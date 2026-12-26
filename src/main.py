@@ -245,6 +245,7 @@ BOOKING_RESULTS = {
 class DemoBody(BaseModel):
     reason: Literal["CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED", "ADDRESS_ISSUE", "COD_NOT_READY", "CUSTOMER_REFUSED"]
     language: Literal["en", "hinglish", "hi", "ta"]
+    brand: str | None = Field(default=None, max_length=64)  # one from brand_config, or None for a sandbox NDR
 
 
 class DeskMessageBody(BaseModel):
@@ -286,7 +287,7 @@ def ops_conversations(
     """The list, "needs human" first, with the values each filter can take."""
     require_ops(request)
     filters = {"status": status, "reason": reason, "brand": brand, "city": city, "language": language}
-    return {**db.console_list(filters), "options": db.console_filter_options()}
+    return {**db.console_list(filters), "options": db.console_filter_options(), "demo_brands": db.configured_brands()}
 
 
 @app.get("/api/ops/conversations/{conversation_id}")
@@ -336,7 +337,12 @@ def ops_demo(request: Request, body: DemoBody) -> dict[str, Any]:
     """Demo: a test shipment on a fresh sandbox tenant, opened as a chat. Its page in the console
     shows the customer's chat link."""
     require_ops(request)
-    started = conversation.start_demo(body.reason, body.language)
+    started = conversation.start_demo(body.reason, body.language, body.brand)
+    if started["error"] == "NO_SHIPMENT":
+        raise HTTPException(
+            status_code=409,
+            detail="No saved NDR of this brand and reason is left without a chat. The background job saves them from the TMS feed.",
+        )
     if started["error"]:
         raise HTTPException(status_code=502, detail="Could not create a test shipment in the TMS sandbox. Try again in a minute.")
     return {"conversation_id": started["conversation_id"]}

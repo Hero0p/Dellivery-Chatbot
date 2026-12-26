@@ -22,7 +22,13 @@ from typing import Any
 import httpx
 
 IST = timezone(timedelta(hours=5, minutes=30))
-UNSERVICEABLE = {"000000", "999999"}
+# Every valid pincode the sandbox said is not serviceable when we checked (tms_notes.md Q6). The
+# sandbox serves a list of pincodes, not whole cities, so a real-looking one may be refused.
+UNSERVICEABLE = {
+    "000000", "999999", "123456", "110001", "226001", "302001", "302004", "411001", "560001", "560002",
+    "600001", "641001", "641002", "641004", "800001",
+    *(f"6250{n:02d}" for n in (1, 2, 3, 7, 9, 10, 11, 14, 16, 17, 18, 19, 20, 21, 22)),  # Madurai: none served
+}
 
 
 def new_fake(ndr_count: int = 0, today: date | None = None) -> dict[str, Any]:
