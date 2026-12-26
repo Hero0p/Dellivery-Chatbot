@@ -2,7 +2,7 @@
 // booking; this only shows the controls it says apply, and asks the desk to confirm a booking.
 import { useState } from "react";
 import { api } from "../api.js";
-import { ACTIONS, SLOTS } from "./labels.js";
+import { ACTIONS, REVIEW_REASONS, SLOTS } from "./labels.js";
 import { FIELD, Notice, PRIMARY, Panel, SECONDARY } from "./ui.jsx";
 
 export default function DeskActions({ convo, onChange }) {
@@ -63,6 +63,43 @@ export default function DeskActions({ convo, onChange }) {
         {problem && <Notice tone="error">{problem}</Notice>}
         <Reply busy={busy} send={send} />
         <Booking convo={convo} busy={busy} send={send} />
+      </div>
+    </Panel>
+  );
+}
+
+// A chat the bot flagged for the desk to read. The bot carries on; this only says why, and lets the
+// desk clear the flag once it has read the chat.
+export function ReviewFlag({ convo, onChange }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState(null);
+  if (!convo.needs_review) return null;
+
+  async function markReviewed() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await api(`/api/ops/conversations/${convo.id}/reviewed`, { method: "POST" });
+    } catch (error) {
+      setProblem(error.message);
+    } finally {
+      setBusy(false);
+      onChange();
+    }
+  }
+
+  return (
+    <Panel
+      title="Flagged for review"
+      action={
+        <button type="button" disabled={busy} onClick={markReviewed} className={SECONDARY}>
+          Mark reviewed
+        </button>
+      }
+    >
+      <div className="space-y-3">
+        <Notice tone="warn">{REVIEW_REASONS[convo.review_reason]?.long || "The bot asked for a person to read this chat."} The bot is still replying. Take over if a person should answer.</Notice>
+        {problem && <Notice tone="error">{problem}</Notice>}
       </div>
     </Panel>
   );

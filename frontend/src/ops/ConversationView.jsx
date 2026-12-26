@@ -2,7 +2,7 @@
 import { useEffect, useRef } from "react";
 import { api, usePolling } from "../api.js";
 import { Link } from "../router.js";
-import DeskActions from "./DeskActions.jsx";
+import DeskActions, { ReviewFlag } from "./DeskActions.jsx";
 import {
   ACTIONS,
   LANGUAGES,
@@ -37,6 +37,7 @@ export default function ConversationView({ id }) {
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="text-xl font-semibold">{data.awb}</h1>
         <Badge {...conversationStatus(data)} />
+        {data.needs_review && <Badge label="Review" tone="attention" />}
         {!data.proactive && <Badge label="Test" tone="ended" />}
         <span className="text-sm text-slate-600">
           {data.brand} · {REASONS[data.reason] || data.reason} · {LANGUAGES[data.language] || "Language not known yet"}
@@ -50,6 +51,7 @@ export default function ConversationView({ id }) {
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
         <div className="space-y-4">
           <Chat messages={data.messages} />
+          <ReviewFlag convo={data} onChange={refresh} />
           <DeskActions convo={data} onChange={refresh} />
         </div>
         <div className="space-y-4">

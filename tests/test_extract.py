@@ -83,6 +83,20 @@ def test_a_day_we_parsed_beats_the_day_gemini_gives(fake_gemini: dict[str, Any])
 
 
 @pytest.mark.parametrize(
+    ("text", "intent"),
+    [("Cash nahi hai, online pay kar dunga. Kal shaam bhej do", "pay_online"), ("Discount doge toh kal shaam le lunga", "asks_discount")],
+)
+def test_a_payment_or_discount_ask_beside_a_slot_is_kept_when_gemini_says_reschedule(
+    fake_gemini: dict[str, Any], text: str, intent: str
+) -> None:
+    """Gemini gives one intent for two asks. The day and slot are parsed locally, so keeping the other
+    ask loses nothing: the conversation agrees the re-attempt beside it."""
+    fake_gemini["answer"] = '{"intent": "reschedule", "day": "tomorrow", "slot": "evening", "language": "hinglish"}'
+    found = extract.understand(text)
+    assert (found["intent"], found["day"], found["slot"], found["source"]) == (intent, "tomorrow", "evening", "gemini")
+
+
+@pytest.mark.parametrize(
     "failure",
     [{"answer": "Sure! Here is the JSON you asked for."}, {"answer": '{"intent": "buy_now"}'}, {"answer": '{"intent": "reschedule", "day": "next week"}'}, {"status": 500}, {"status": 429}, {"fail": "timeout"}],
 )
@@ -156,3 +170,51 @@ def test_the_request_shape(fake_gemini: dict[str, Any]) -> None:
 )
 def test_keyword_fallback(text: str, intent: str) -> None:
     assert extract.understand(text)["intent"] == intent
+
+
+@pytest.mark.parametrize(
+    ("text", "intent"),
+    [
+        ("Online pay kar dunga, kal shaam bhej do", "pay_online"),
+        ("Discount do toh kal shaam le lunga", "asks_discount"),
+        ("Give me 10% off and come tomorrow morning", "asks_discount"),
+    ],
+)
+def test_a_day_and_slot_beside_another_ask_is_not_only_a_reschedule(text: str, intent: str) -> None:
+    """The day and slot are still found, so both parts of the message can be agreed."""
+    found = extract.understand(text)
+    assert found["intent"] == intent and found["day"] and found["slot"]
+
+
+def test_the_address_is_right_is_a_reschedule_settled_locally() -> None:
+    found = extract.understand("Address sahi hai, main ghar pe nahi tha")
+    assert (found["intent"], found["source"]) == ("reschedule", "local")
+
+
+
+def test_rude_with_a_day_is_not_abuse_and_gemini_reads_it(fake_gemini: dict[str, Any]) -> None:
+    fake_gemini["answer"] = '{"intent": "reschedule", "day": "tomorrow", "slot": "evening", "language": "en", "review": false}'
+    found = extract.understand("Come tomorrow evening you idiots")
+    assert (found["intent"], found["abusive"], found["source"]) == ("reschedule", True, "gemini")
+    assert len(fake_gemini["sent"]) == 1
+
+
+def test_rude_with_a_day_and_no_gemini_still_tries_to_book() -> None:
+    found = extract.understand("Sunday you useless idiots")
+    assert (found["intent"], found["day"], found["abusive"], found["source"]) == ("reschedule", "sunday", True, "keywords")
+
+
+def test_rude_and_nothing_else_is_abuse_without_gemini(fake_gemini: dict[str, Any]) -> None:
+    found = extract.understand("You people are useless idiots")
+    assert (found["intent"], found["abusive"]) == ("abuse", True)
+    assert fake_gemini["sent"] == []
+
+
+def test_gemini_can_ask_for_a_review(fake_gemini: dict[str, Any]) -> None:
+    fake_gemini["answer"] = '{"intent": "unclear", "day": null, "slot": null, "language": "en", "review": true}'
+    found = extract.understand("My brother said something about the parcel, not sure")
+    assert (found["intent"], found["review"]) == ("unclear", True)
+
+
+def test_review_is_off_unless_gemini_asks() -> None:
+    assert extract.understand("hmm")["review"] is False

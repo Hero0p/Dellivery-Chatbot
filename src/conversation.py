@@ -47,10 +47,18 @@ CITY_LANGUAGE = {
     "Jaipur": "hi", "Mumbai": "hinglish", "Pune": "hinglish", "Hyderabad": "hinglish",
 }
 CASH_WORDS = ("cash", "nakad", "naqad", "नकद", "कैश", "பணம்", "கேஷ்")
+# Saying they will pay cash after all, which takes back an online payment not yet written.
+PAY_CASH = (
+    "pay cash", "pay in cash", "pay by cash", "pay with cash", "keep the cash", "cash ready", "cash dunga",
+    "cash de dunga", "cash rakhunga", "cash ready rakhunga", "nakad dunga", "नकद दूंगा", "नकद दूँगा", "नकद तैयार",
+    "कैश दूंगा", "कैश तैयार", "பணம் தயார்", "பணமாக தருகிறேன்", "கேஷ் தருகிறேன்",
+)
 DAY_PROBLEMS = {"PAST": "day_past", "TOO_FAR": "day_too_far", "SUNDAY": "day_sunday", "NO_SLOT_LEFT": "no_slot_left"}
 RTO_REASON = "Customer declined the delivery in chat"
 DESK_RTO_REASON = "Marked for return by the NDR desk"
 DEMO_CUSTOMER = "Test Customer"
+# What a customer may ask for to open a chat closed after abuse again.
+REOPEN_INTENTS = ("reschedule", "fix_address", "pay_online")
 # Questions the customer can answer with a yes or a no button.
 YES_NO_ASKS = ("confirm", "choice_cod", "choice_refused")
 CHAT_LABELS = ("chat_placeholder", "chat_send", "chat_not_sent", "chat_team")  # the chat screen's own words
@@ -185,17 +193,17 @@ def handle_message(conversation_id: int, text: str, now: datetime | None = None)
         if convo is None:
             raise RuntimeError(f"No conversation {conversation_id}.")
         db.save_message(conversation_id, "customer", text)
-        # 2. Opted out, closed or with a person: the bot stays silent. A STOP is still acted on,
-        # because STOP is final in every state.
+        # 2. Opted out or with a person: the bot stays silent. A STOP is still acted on, because
+        # STOP is final in every state. A chat closed after abuse is read on: see respond().
         if convo["state"] == "OPTED_OUT":
             return []
         if db.is_opted_out(convo["tenant_id"], convo["phone"]):
             convo["state"] = "OPTED_OUT"
             return send_reply(convo, [], now)
-        if convo["state"] in EXITS:
-            if not safety.is_opt_out(text):
-                return []
+        if convo["state"] in EXITS and safety.is_opt_out(text):
             return send_reply(convo, opt_out(convo, convo["language"] or parsing.detect_language(text)), now)
+        if convo["state"] == "HUMAN":
+            return []
         # 3 to 7: understand, move the state machine, write to the TMS on a confirmed yes.
         parts = respond(convo, text, now)
         # 8. Save and return the reply.
@@ -220,6 +228,14 @@ def respond(convo: dict[str, Any], text: str, now: datetime) -> list[str]:
     lang = convo["language"] = reply_language(convo["language"], found, text)
     intent = found["intent"]
 
+    if convo["state"] == "CLOSED":
+        # Closed after abuse. A customer who comes back to ask for a delivery gets the bot again, and
+        # the desk is asked to read the chat. Anything else stays unanswered.
+        if intent not in REOPEN_INTENTS:
+            return []
+        convo["state"] = "COLLECTING"
+        db.flag_for_review(convo["id"], "REOPENED")
+
     # STOP first, then abuse, then a request for a person. extract.understand checked them in that order.
     if intent == "opt_out":
         return opt_out(convo, lang)
@@ -227,8 +243,12 @@ def respond(convo: dict[str, Any], text: str, now: datetime) -> list[str]:
         convo["state"], convo["asking"] = "CLOSED", None
         return [say("abuse_close", lang, ops_contact=ops_contact())]
     if intent == "asks_human":
+        # The customer asked for a person, or Gemini read a problem only a person can sort out.
         convo["state"], convo["asking"] = "HUMAN", None
         return [say("handover", lang)]
+    if found["abusive"] or found["review"]:
+        # Rude but asking for the parcel, so the bot carries on; or Gemini was not sure. Kept rare.
+        db.flag_for_review(convo["id"], "RUDE" if found["abusive"] else "UNSURE")
 
     if convo["state"] == "WRITING":
         # A write is still pending from before: finish it before anything new is agreed.
@@ -264,6 +284,9 @@ def collect(convo: dict[str, Any], found: extract.Understanding, text: str, lang
     """Add what this message says to the draft, then ask for what is missing or show the summary."""
     parts: list[str] = []
     intent = found["intent"]
+    if intent == "asks_discount":
+        # No promise, and no promise words either, even when the message also names a day.
+        parts.append(say("no_promise", lang))
     if not update_draft(convo, found, text, now):
         if intent in ("confirm", "deny"):
             early = answer_yes_no(convo, intent == "confirm", lang)
@@ -273,8 +296,7 @@ def collect(convo: dict[str, Any], found: extract.Understanding, text: str, lang
             # "I'll keep the cash ready": a new day with cash.
             ensure(convo["draft"], "reattempt")
         elif intent == "asks_discount":
-            # No promise, and no promise words either. Offer what we can do instead.
-            parts.append(say("no_promise", lang))
+            # Offer what we can do instead: deliver it again, or return it.
             if not convo["draft"]:
                 convo["asking"] = "choice_refused"
         elif intent == "off_topic":
@@ -298,6 +320,11 @@ def update_draft(convo: dict[str, Any], found: extract.Understanding, text: str,
     if intent == "pay_online":
         ensure(draft, "prepaid")
         gave = True
+    elif parsing.has_any(parsing.normalise(text), PAY_CASH) and any(outcome["action"] == "prepaid" for outcome in draft):
+        # "No, I will pay cash": back to cash on delivery before anything is written, so a new day.
+        convo["draft"] = draft = [outcome for outcome in draft if outcome["action"] != "prepaid"]
+        ensure(draft, "reattempt")
+        gave = True
 
     address = {part: found[part] for part in ("line1", "landmark", "pincode") if found[part]}
     plain_answer = intent in ("unclear", "off_topic", "deny", "fix_address") and not found["day"] and not found["slot"]
@@ -318,7 +345,8 @@ def update_draft(convo: dict[str, Any], found: extract.Understanding, text: str,
                 outcome[part] = value
         gave = True
 
-    if found["day"] or found["slot"]:
+    # "Who won the match today?" names a day but asks for no delivery.
+    if (found["day"] or found["slot"]) and intent != "off_topic":
         outcome = ensure(draft, "reattempt")
         if found["day"]:
             outcome["date"] = parsing.resolve_day(found["day"], now).isoformat()
@@ -829,6 +857,12 @@ def hand_back(conversation_id: int) -> DeskAnswer:
         db.save_conversation(convo)
         db.set_taken_over(conversation_id, None, "HANDED_BACK", {"to": convo["state"]})
         return desk_answer()
+
+
+def mark_reviewed(conversation_id: int) -> DeskAnswer:
+    """The desk has read a chat flagged for review. The bot carries on as before."""
+    with conversation_lock(conversation_id):
+        return desk_answer() if db.clear_review(conversation_id) else desk_answer("NOT_FOUND")
 
 
 def desk_answer(refused: str | None = None, status: str | None = None, error_code: str | None = None) -> DeskAnswer:

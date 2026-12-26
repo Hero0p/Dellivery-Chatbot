@@ -8,7 +8,8 @@ import re
 
 from src import parsing
 
-EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+# An email or a UPI id ("name@okaxis"): both lead to a person.
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w.-]+)?")
 # Five or more digits, maybe split by single spaces or dashes: pincodes ("400 021"), landlines
 # ("080-2345 6789"), order numbers. Anything a person could be traced by. \d also matches ९ and ௯.
 LONG_NUMBER = re.compile(r"\d(?:[\s-]?\d){4,}")
@@ -50,7 +51,7 @@ def is_opt_out(text: str) -> bool:
 # 3. ABUSE
 # ==========================================
 INSULTS = (
-    "idiot", "idiots", "stupid", "moron", "shut up", "go to hell", "bloody", "bastard", "fuck", "fucking", "fck",
+    "idiot", "idiots", "stupid", "moron", "shut up", "go to hell", "bloody", "bastard", "bitch", "asshole", "fuck", "fucking", "fck",
     "shit", "wtf", "damn you", "pagal", "paagal", "bewakoof", "bevkoof", "bewkoof", "ullu", "kamina", "kameena",
     "kamine", "harami", "saala", "chutiya", "gadha", "gadhe", "पागल", "बेवकूफ", "बेवकूफ़", "कमीना", "कमीने",
     "हरामी", "गधा", "गधे", "उल्लू", "मूर्ख", "முட்டாள்", "மடையன்", "மடையர்", "லூசு", "நாயே",
@@ -97,7 +98,7 @@ def mask_for_llm(text: str, customer_name: str | None = None) -> str | None:
     a name. Such text is handled locally and never sent, even masked."""
     if parsing.looks_like_address(text) or parsing.has_any(parsing.normalise(text), NAME_INTRO):
         return None
-    return mask(text, customer_name)
+    return mask(CHAT_TOKEN.sub("/chat/<token>", text), customer_name)
 
 
 def mask_for_logs(text: str) -> str:

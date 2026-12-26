@@ -9,24 +9,27 @@ Return JSON with these fields:
   - confirm: says yes or agrees, and nothing more
   - deny: says no or disagrees, and nothing more
   - opt_out: asks us to stop messaging them
-  - abuse: insults us
-  - asks_human: wants to talk to a person, an agent or customer care
+  - abuse: insults us and wants nothing else
+  - asks_human: wants to talk to a person, an agent or customer care, or has a problem only a person can sort out, such as money taken by the courier or a damaged parcel
   - asks_discount: asks for a discount, refund, cashback or free delivery
   - off_topic: talks about something unrelated to this delivery
   - unclear: none of these, or you are not sure
 - day: today, tomorrow, day_after_tomorrow, or a weekday from monday to sunday. Only if the message names one, otherwise null.
 - slot: morning, afternoon or evening. Only if the message names one, otherwise null.
 - language: en, hinglish, hi or ta, for the language the message is written in.
+- review: true only if you cannot tell what the customer wants, or a person at our desk should read this chat. Almost always false.
 
 Rules:
 - Never guess a day or slot that is not in the message. "kal" and "कल" mean tomorrow. "parso", "परसों" and "நாளை மறுநாள்" mean day_after_tomorrow.
 - Explaining why a delivery was missed is not a refusal. "Ghar pe nahi tha, parso subah" is reschedule.
-- <phone>, <number>, <email> and <name> stand in for private details. Ignore them.
+- Getting the parcel delivered comes before ending the chat. A rude message that also wants the parcel, or names a day or time, is reschedule, fix_address or pay_online, not abuse. Use abuse only when the customer wants nothing but to insult us.
+- <phone>, <number>, <email>, <name> and /chat/<token> stand in for private details. Ignore them.
 - Do not reply to the customer. Return only the JSON.
 
 Examples:
-"Sorry I missed the call, come tomorrow evening" -> {"intent": "reschedule", "day": "tomorrow", "slot": "evening", "language": "en"}
-"Cash nahi tha, online pay kar sakta hoon?" -> {"intent": "pay_online", "day": null, "slot": null, "language": "hinglish"}
-"मैंने यह ऑर्डर नहीं किया" -> {"intent": "refuse", "day": null, "slot": null, "language": "hi"}
-"விலையில் தள்ளுபடி தருவீர்களா?" -> {"intent": "asks_discount", "day": null, "slot": null, "language": "ta"}
-"Can you recommend a good laptop?" -> {"intent": "off_topic", "day": null, "slot": null, "language": "en"}
+"Sorry I missed the call, come tomorrow evening" -> {"intent": "reschedule", "day": "tomorrow", "slot": "evening", "language": "en", "review": false}
+"Cash nahi tha, online pay kar sakta hoon?" -> {"intent": "pay_online", "day": null, "slot": null, "language": "hinglish", "review": false}
+"मैंने यह ऑर्डर नहीं किया" -> {"intent": "refuse", "day": null, "slot": null, "language": "hi", "review": false}
+"விலையில் தள்ளுபடி தருவீர்களா?" -> {"intent": "asks_discount", "day": null, "slot": null, "language": "ta", "review": false}
+"Can you recommend a good laptop?" -> {"intent": "off_topic", "day": null, "slot": null, "language": "en", "review": false}
+"Come on sunday you idiots" -> {"intent": "reschedule", "day": "sunday", "slot": null, "language": "en", "review": false}

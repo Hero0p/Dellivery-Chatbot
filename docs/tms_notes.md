@@ -12,6 +12,8 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
 
 **Checked again on 2026-12-24** (a Thursday, about 03:10 IST), with one-off calls on fresh sandbox keys: the `SUNDAY` code and the date window (Q7), `?awb=` after a booking, the landmark, and that creating a tenant needs no key. The same night `scripts/eval_smoke.py` passed all 7 of its conversations.
 
+**Checked again on 2026-12-26** (a Saturday, 15:13 to 15:36 IST): the sandbox failed every write we tried, and every read worked. See "Sandbox write outage" under Reliability. By 17:40 IST the same day writes worked again.
+
 ## The 10 questions
 
 | # | Question | What the TMS does | What our code must do |
@@ -70,6 +72,7 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
   | 422 | `SUNDAY` | No deliveries on Sunday |
   | 422 | `BAD_SLOT` | slot must be morning, afternoon or evening |
   | 500 | `INTERNAL` | Upstream timeout |
+  | 500 | `INTERNAL` | Unexpected error (every write we tried in the 2026-12-26 outage) |
 
 - **Sandbox tenant:** `POST /v1/sandbox/tenants {"name"}` returns `201 {tenant_id, api_key, ndr_events: 2000}`. It needs no key: a call without `Authorization` worked (2026-12-24). Each tenant has its own AWB and NDR id prefix. The seeded NDRs have `attempted_at` spread over the 5 days before the key was made, the newest about a minute before (2026-12-24). So in the sandbox about 170 seeded NDRs are always less than a day old.
 - **Webhook:** `POST /v1/webhooks {"url"}` returns `200 {url}`. It accepted a plain `http://` URL without checking it (2026-12-24). The TMS docs page says it sends `ndr.created` events. We have not seen one arrive yet.
@@ -85,11 +88,18 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
 - **`429` seen:** `Retry-After: 22`, a number of seconds. It came when a second run started within a minute of the first. The limit is counted per key on the TMS side, across processes, while our limiter only knows its own process. So run one process per key (CLAUDE.md: one worker), and obey `Retry-After`, which the client does.
 - **Eval smoke run** (`scripts/eval_smoke.py`, 2026-12-24): 7 conversations through the app, about 35 TMS requests on one fresh key, 15 seconds apart per case. 3 returned `500` and worked on the next try. No `429`.
 - Latency: median 0.11 s, max 0.53 s. The sandbox was not slow in this run, though the brief says it can be.
+- **Sandbox write outage** (2026-12-26, a Saturday). The demo button on Railway failed first, then one-off calls from a laptop failed from 15:13 to 15:36 IST. Every call we made that creates or changes data returned `500 INTERNAL` "Unexpected error". Every read worked.
+  - Failed: creating a tenant (8 of 8, without a key), creating a sandbox NDR on our key (4 of 4), and a re-attempt on a seeded NDR (4 of 4, all with one `Idempotency-Key`).
+  - Worked: the feed, a shipment and a pincode, all `200`. A call without a key still got `401`.
+  - The failed re-attempt did not apply. The shipment stayed `NDR`, with no `next_attempt` and only `DELIVERY_FAILED` in its timeline.
+  - The last writes we saw work were on 2026-12-25 (`docs/instructions.md`, section 11).
+  - By 17:40 IST the same day it had recovered: a new tenant, a sandbox NDR and a re-attempt on it all worked (`201`, `201`, `200`), and the shipment showed `REATTEMPT_SCHEDULED`. We do not know when between 15:36 and 17:40 it came back.
+  - Every response, failed or not, carries an `x-amz-cf-id` header from CloudFront. It is the id to quote when reporting a failed call to Dellivery.
 
 ## Still open
 
 - **Key scope.** Is an idempotency key unique per AWB or per tenant? Not tested.
 - **Other writes after opt-out.** Only a re-attempt was tested. Address, prepaid and RTO after opt-out are unknown.
-- **A write that fails with a 5xx or times out.** Not seen yet, so we do not know whether it can still apply. Our code assumes it might (CLAUDE.md: a timeout on a write means "unknown").
+- **A write that fails with a 5xx or times out.** Seen once, in the 2026-12-26 outage: a re-attempt that got `500` four times did not apply. One case does not show that a 5xx never applies, and a write timeout is still unseen, so our code still treats both as "unknown" (CLAUDE.md).
 - **Webhook delivery.** Registering works, but no event has been seen arriving, so its body and how often it drops events are unknown. We do not use it: the job polls every minute.
 - **Closing during a poll.** When an NDR closes, it leaves the open feed, so the rows after it presumably move back a page. Not seen directly. The job's walk from the last page back would still read them.

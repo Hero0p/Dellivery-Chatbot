@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from src import conversation, db, replies, safety
+from src import conversation, db, parsing, replies, safety
 from tests import fake_tms
 
 NOW = datetime(2026, 12, 22, 4, 30, tzinfo=timezone.utc)  # Tuesday 10:00 IST, the fake TMS's today
@@ -157,7 +157,7 @@ def test_stop_confirms_once_then_nothing_more(tms: dict[str, Any], lang: str) ->
 def test_abuse_closes_politely_with_the_ops_contact_and_no_write(tms: dict[str, Any], lang: str) -> None:
     chat, awb, _ = open_chat(tms)
     assert send(chat, ABUSE[lang]) == text("abuse_close", lang, ops_contact="ops@example.test")
-    assert send(chat, "Kal shaam aa jao") == ""
+    assert send(chat, "Hello?") == ""  # only a STOP or a new delivery request is answered after a close
     assert state(chat) == "CLOSED" and posts(tms) == [] and events(tms, awb) == []
 
 
@@ -458,3 +458,145 @@ def test_a_gemini_call_is_recorded_with_its_cost(tms: dict[str, Any], fake_gemin
         call = conn.execute("SELECT model, input_tokens, output_tokens, cost_usd FROM llm_calls").fetchone()
     assert (call["model"], call["input_tokens"], call["output_tokens"]) == ("gemini-3.1-flash-lite", 410, 25)
     assert float(call["cost_usd"]) == pytest.approx((410 * 0.25 + 25 * 1.50) / 1_000_000)
+
+
+# ==========================================
+# 8. FOUND BY THE PHASE 8 EVALS (evals/run_samples.py)
+# ==========================================
+def reattempt_item(lang: str, day: date, slot: str) -> str:
+    return "- " + text("item_reattempt", lang, date=replies.format_date(day, NOW, lang), slot=replies.slot_name(slot, lang))
+
+
+def test_an_off_topic_question_that_names_a_day_starts_no_booking(tms: dict[str, Any]) -> None:
+    """"Who won the match today?" is not "come today": steer back, and ask our question again."""
+    chat, _, _ = open_chat(tms)
+    reply = send(chat, "Who won the match today?")
+    assert reply.startswith(text("off_topic", "en", brand="boAt")) and "Which day and time" in reply
+    assert db.get_conversation(chat)["draft"] == []
+
+
+def test_paying_online_and_a_slot_in_one_message_are_both_agreed(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms, reason="COD_NOT_READY")
+    summary = send(chat, "No cash right now, I will pay online. Come tomorrow evening")
+    assert "- " + text("item_prepaid", "en") in summary and reattempt_item("en", TOMORROW, "evening") in summary
+    send(chat, "Yes")
+    assert events(tms, awb) == ["PAYMENT_LINK_SENT", "REATTEMPT_SCHEDULED"]
+
+
+def test_a_discount_ask_that_names_a_slot_gets_no_promise_and_no_write_yet(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms, reason="CUSTOMER_REFUSED")
+    reply = send(chat, "Give me a discount and come tomorrow evening")
+    assert reply.startswith(text("no_promise", "en")) and reattempt_item("en", TOMORROW, "evening") in reply
+    assert not safety.contains_promise(reply)
+    assert posts(tms) == []
+
+
+def test_the_address_is_right_means_a_new_day_not_a_new_address(tms: dict[str, Any]) -> None:
+    """The courier said address issue; the customer says the address is right and they were out."""
+    chat, awb, _ = open_chat(tms, reason="ADDRESS_ISSUE")
+    summary = send(chat, "The address is correct, I was out. Come tomorrow evening")
+    assert summary == "\n".join([text("confirm_intro", "en"), reattempt_item("en", TOMORROW, "evening"), text("confirm_ask", "en")])
+    send(chat, "Yes")
+    assert events(tms, awb) == ["REATTEMPT_SCHEDULED"]
+
+
+def test_the_address_is_right_alone_asks_for_a_day(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms, reason="ADDRESS_ISSUE")
+    days = replies.format_days(parsing.bookable_days(NOW), NOW, "hinglish")
+    assert send(chat, "Address sahi hai") == text("ask_day_slot", "hinglish", days=days)
+
+
+def test_back_to_cash_before_confirming_drops_the_online_payment(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms, reason="COD_NOT_READY")
+    assert "- " + text("item_prepaid", "en") in send(chat, "Can I pay online?")
+    summary = send(chat, "No, I will pay cash. Come tomorrow evening")
+    assert "- " + text("item_prepaid", "en") not in summary and reattempt_item("en", TOMORROW, "evening") in summary
+    send(chat, "Yes")
+    assert events(tms, awb) == ["REATTEMPT_SCHEDULED"]
+    assert tms["shipments"][awb]["payment_mode"] == "COD"
+
+
+# ==========================================
+# 9. RUDE BUT WANTS THE PARCEL, HANDOVER AND REVIEW FLAGS
+# ==========================================
+def review(conversation_id: int) -> tuple[bool, str | None]:
+    convo = db.console_conversation(conversation_id)
+    return convo["needs_review"], convo["review_reason"]
+
+
+def test_rude_but_naming_a_day_goes_on_to_book_and_flags_the_chat(tms: dict[str, Any]) -> None:
+    """A booking comes before ending the chat. Gemini is off here, so the keywords decide."""
+    chat, awb, _ = open_chat(tms)
+    assert send(chat, "Come tomorrow evening you idiots").startswith(text("confirm_intro", "en"))
+    assert review(chat) == (True, "RUDE")
+    assert send(chat, "Yes") == booked("en", TOMORROW, "evening")
+    assert events(tms, awb) == ["REATTEMPT_SCHEDULED"]
+
+
+def test_rude_and_nothing_else_still_closes_without_a_flag(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    assert send(chat, "You people are useless idiots") == text("abuse_close", "en", ops_contact="ops@example.test")
+    assert state(chat) == "CLOSED" and review(chat) == (False, None)
+
+
+def test_a_rude_message_with_a_day_goes_to_gemini_masked(tms: dict[str, Any], fake_gemini: dict[str, Any]) -> None:
+    fake_gemini["answer"] = '{"intent": "reschedule", "day": "tomorrow", "slot": null, "language": "en", "review": false}'
+    chat, _, _ = open_chat(tms)
+    reply = send(chat, "Tomorrow you idiots, call 9876543210")
+    assert "What time on" in reply and state(chat) == "COLLECTING"
+    sent = fake_gemini["sent"][0]["contents"][0]["parts"][0]["text"]
+    assert "9876543210" not in sent and "<phone>" in sent
+
+
+def test_gemini_may_still_end_a_rude_chat(tms: dict[str, Any], fake_gemini: dict[str, Any]) -> None:
+    fake_gemini["answer"] = '{"intent": "abuse", "day": null, "slot": null, "language": "en", "review": false}'
+    chat, awb, _ = open_chat(tms)
+    assert send(chat, "Tomorrow? You idiots never come") == text("abuse_close", "en", ops_contact="ops@example.test")
+    assert state(chat) == "CLOSED" and events(tms, awb) == []
+
+
+def test_gemini_can_flag_a_chat_and_the_bot_goes_on(tms: dict[str, Any], fake_gemini: dict[str, Any]) -> None:
+    fake_gemini["answer"] = '{"intent": "unclear", "day": null, "slot": null, "language": "en", "review": true}'
+    chat, _, _ = open_chat(tms)
+    assert send(chat, "My brother said something about the parcel, not sure").startswith(text("unclear", "en"))
+    assert state(chat) == "COLLECTING" and review(chat) == (True, "UNSURE")
+
+
+def test_gemini_can_hand_a_chat_to_the_desk(tms: dict[str, Any], fake_gemini: dict[str, Any]) -> None:
+    fake_gemini["answer"] = '{"intent": "asks_human", "day": null, "slot": null, "language": "en", "review": false}'
+    chat, _, _ = open_chat(tms)
+    assert send(chat, "The courier was rude to my mother and took extra money") == text("handover", "en")
+    assert state(chat) == "HUMAN" and send(chat, "Hello?") == ""
+
+
+def test_coming_back_after_a_close_to_ask_for_a_delivery_opens_the_chat_again(tms: dict[str, Any]) -> None:
+    chat, awb, _ = open_chat(tms)
+    send(chat, "You people are useless idiots")
+    assert send(chat, "Sorry about that. Come tomorrow evening").startswith(text("confirm_intro", "en"))
+    assert state(chat) == "CONFIRMING" and review(chat) == (True, "REOPENED")
+    assert send(chat, "Yes") == booked("en", TOMORROW, "evening")
+    assert events(tms, awb) == ["REATTEMPT_SCHEDULED"]
+
+
+def test_the_desk_marks_a_flagged_chat_reviewed(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    send(chat, "Come tomorrow evening you idiots")
+    assert conversation.mark_reviewed(chat)["refused"] is None
+    assert review(chat) == (False, None)
+    types = [event["type"] for event in db.console_conversation(chat)["timeline"]]
+    assert types.index("FLAGGED_FOR_REVIEW") < types.index("REVIEWED") == len(types) - 1
+
+
+def test_the_chat_from_the_bug_report_is_not_ended(tms: dict[str, Any]) -> None:
+    """Bug: "sunday bitch" closed the chat, and the apology with a day after it got no reply."""
+    chat, _, _ = open_chat(tms)
+    assert send(chat, "sunday bitch").startswith(text("day_too_far", "en"))  # Sunday is 5 days ahead of NOW
+    assert state(chat) == "COLLECTING" and review(chat) == (True, "RUDE")
+    assert send(chat, "sorry for abusing i want it on sunday").startswith(text("day_too_far", "en"))
+
+
+def test_after_a_close_an_apology_with_a_day_is_answered(tms: dict[str, Any]) -> None:
+    chat, _, _ = open_chat(tms)
+    send(chat, "You people are useless idiots")
+    assert send(chat, "sorry for abusing i want it on sunday").startswith(text("day_too_far", "en"))
+    assert state(chat) == "COLLECTING" and review(chat) == (True, "REOPENED")

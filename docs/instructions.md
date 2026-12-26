@@ -85,11 +85,11 @@ Expected: `Tables and role ready. The app logs in as ndr_app.` Running it again 
 pytest -q
 ```
 
-Expected: `393 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
+Expected: `432 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
 
-Without `TEST_DATABASE_URL` you get `247 passed, 146 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
+Without `TEST_DATABASE_URL` you get `266 passed, 166 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
 
-Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` is skipped too: `241 passed, 147 skipped` with no database.
+Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` and the sample replay in `tests/test_evals.py` are skipped too: `260 passed, 167 skipped` with no database.
 
 No test calls the real TMS or Gemini. They use the fake TMS in `tests/fake_tms.py` and the fake Gemini in `tests/conftest.py`, and any other call fails the test.
 
@@ -240,7 +240,14 @@ If two copies of the app share one database, only one runs the loop: the other l
 
 Open http://127.0.0.1:8000/ops (or `/ops` on the live app) and log in with `OPS_PASSWORD`. The login lasts 12 hours, in a cookie the page cannot read and the browser sends only to this site, over HTTPS (browsers allow plain `http://` for `localhost` and `127.0.0.1`).
 
-**The list.** Metrics on top, then filters for status, reason, brand, city and language, then the conversations. "Needs human" comes first: chats the bot handed over (the customer asked for a person, a TMS write was refused, or no reply after the reminder) that nobody has taken yet. The page refreshes every 2.5 seconds.
+**The list.** Metrics on top, then filters for status, reason, brand, city and language, then the conversations. "Needs human" comes first: chats the bot handed over that nobody has taken yet. The customer asked for a person, Gemini read a problem only a person can sort out, a TMS write was refused, or there was no reply after the reminder. "Needs review" comes next, with a **Review** badge: chats the bot flagged for a person to read while it carries on (below). The page refreshes every 2.5 seconds.
+
+**Flagged for review.** The bot keeps replying, and the chat shows why it was flagged, with a **Mark reviewed** button. Take it over if a person should answer instead. It is flagged only when:
+- the customer was rude but still wants the parcel, so the bot carried on instead of ending the chat;
+- a chat closed for abuse was opened again, because the customer came back asking for a delivery;
+- Gemini said it could not tell what the customer wants.
+
+Abuse with nothing else in it still ends the chat politely with the ops contact, and is not flagged. In the evals (step 13) no sample was flagged. Of the 64 hard cases, 7 were with Gemini off, the 7 rude ones that still want the parcel, and 8 with Gemini on.
 
 **One conversation.** The chat, the shipment as the NDR gave it, what the customer agreed with the bot but has not been written yet, every TMS write with its status, and our timeline. Times are India time. **Open the customer's chat** opens the page the customer would get (step 11). A **Test** badge marks a conversation started by the eval endpoints or the demo button, not by the background job.
 
@@ -307,6 +314,8 @@ Expected:
 
 Last run, 2026-12-25, locally against the sandbox at phone size (390 × 844): a re-attempt booked with buttons alone in all four languages, a Tamil cash order switched to prepaid and then booked, and a Hindi refusal turned into a booking. The console showed each customer message 2.1 seconds after it was sent.
 
+If it says **Could not create a test shipment in the TMS sandbox**, the sandbox refused to make the tenant or the NDR, and nothing was created. The deploy log says which call failed, in a line starting `Demo: could not create a sandbox NDR`. On 2026-12-26 the sandbox failed every write we tried while reads kept working (`docs/tms_notes.md`, Reliability), so try again later. During an outage like that, a booking a customer agrees stays pending. The bot says the team will confirm, and the background job retries the write with its saved key until the TMS takes it.
+
 ## 12. Deploy to Railway
 
 The repo has a `Dockerfile` (it builds React, then runs Python) and a `railway.json` (Dockerfile build, `/health` health check, one replica, no sleeping). The container runs `uvicorn src.main:app --host 0.0.0.0 --port $PORT --workers 1`. Leave the start command in Railway empty, so the Dockerfile's command, which fills in `$PORT`, is used.
@@ -346,7 +355,31 @@ Live deployment: https://customer-chatbot-minimizing-rto-production.up.railway.a
    - `https://<your-app>/ops` shows the login on a laptop and a phone. Log in, open a conversation, take it over, and send a message as the customer through the eval endpoint (section 8): it gets no reply. Then hand it back.
    - Create a demo shipment in each language (section 11) and finish it on a phone with the buttons. Each ends with the delivery booked, and the console shows the same chat.
 
-## 13. Before you commit: keep the data pack and secrets out of git
+## 13. Run the evals
+
+`evals/run_samples.py` replays conversations against the fake TMS (`tests/fake_tms.py`) and scores each one on what the TMS really holds afterwards and on what the bot said (`docs/plan.md`, Phase 8). It runs two sets: the client's 300 samples in `client/sample_conversations.jsonl`, if the data pack is there, and our own hard cases in `evals/hard_cases.jsonl`. The clock is fixed at Thursday 24 Dec 2026, 08:30 IST, so every run gives the same result. Nothing reaches the real TMS.
+
+It needs `TEST_DATABASE_URL` (step 3), and drops and makes a database called `ndr_eval` on that server each run:
+
+```bash
+python -m evals.run_samples            # Gemini off: local rules and the keyword fallback only
+python -m evals.run_samples --gemini   # Gemini on, with GEMINI_API_KEY and GEMINI_MODEL from .env
+```
+
+Expected, for each set: a line like `## sample_conversations.jsonl: 300 of 300 passed (100.0%)`, tables by outcome, language and NDR reason, a table of what must be zero (double bookings, bookings the customer did not agree to, bot messages with promise words, bot messages after STOP), how many chats were flagged or handed to the desk, the Gemini calls with the LLM cost per rescued shipment, and any misses with the reason. It exits with 1 if the samples score under 95%, the hard cases under 90%, or anything that must be zero is not.
+
+Last run, 2026-12-26, with `gemini-3.5-flash-lite`:
+
+| Set | Gemini off | Gemini on | Gemini calls | LLM cost per rescued shipment |
+|---|---|---|---|---|
+| 300 samples | 300 of 300 | 300 of 300 | 92 for 499 messages, $0.030 | $0.00031 (₹0.028) |
+| 64 hard cases | 64 of 64 | 64 of 64 | 30 for 163 messages, $0.010 | $0.00025 (₹0.022) |
+
+Everything that must be zero was zero in all four runs. The `--gemini` run takes about two minutes and costs a few cents. `pytest -q` runs the hard cases and the samples the same way, with Gemini off (`tests/test_evals.py`).
+
+A case is a JSON line: `reason_code`, `language`, `city`, `brand`, `customer_turns` and `gold`. In `gold`, `action` is the outcome: `reattempt` (with `day_offset` from the fixed day, and `slot`), `address_update` (with `line1`, `landmark`, `pincode`), `prepaid`, `rto`, `opt_out`, `close_politely`, `redirect`, `no_promise` or `no_reply`. A hard case may add `day_offset` and `slot` to another action when a re-attempt is booked as well, `bookings` for a change of mind after booking, `must_say` for template keys the bot must send, `final_language`, `state`, `preferred_language` and `time_ist`.
+
+## 14. Before you commit: keep the data pack and secrets out of git
 
 ```bash
 git check-ignore -v client/ndr_events.jsonl data/raw/ndr_events.jsonl .env .venv/ frontend/node_modules frontend/dist

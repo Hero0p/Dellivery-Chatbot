@@ -59,6 +59,7 @@ class Extraction(BaseModel):
     day: Day | None = None
     slot: Slot | None = None
     language: Language | None = None
+    review: bool = False  # a person at the desk should read this chat; the bot still carries on
 
 
 class Understanding(TypedDict):
@@ -72,6 +73,8 @@ class Understanding(TypedDict):
     source: str  # local, gemini or keywords
     input_tokens: int  # Gemini tokens, for the cost per rescue (0 when Gemini was not asked)
     output_tokens: int
+    abusive: bool  # rude, whatever else the message says
+    review: bool  # Gemini asked for a person to read this chat
 
 
 def nullable(values: tuple[str, ...]) -> dict[str, Any]:
@@ -85,8 +88,9 @@ RESPONSE_SCHEMA = {
         "day": nullable(("today", "tomorrow", "day_after_tomorrow", *parsing.WEEKDAYS)),
         "slot": nullable(parsing.SLOTS),
         "language": nullable(("en", "hinglish", "hi", "ta")),
+        "review": {"type": "boolean"},
     },
-    "required": ["intent", "day", "slot", "language"],
+    "required": ["intent", "day", "slot", "language", "review"],
 }
 
 
@@ -111,7 +115,8 @@ def cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
 # ==========================================
 def understand(text: str, customer_name: str | None = None, allow_llm: bool = True) -> Understanding:
     """The intent and details of one customer message, checked in the plan's order:
-    STOP, abuse, local parsing, then Gemini with masked text, then keywords.
+    STOP, abuse, local parsing, then Gemini with masked text, then keywords. A rude message that
+    also asks for a delivery is not clear, so it skips the local shortcuts and Gemini reads it.
     allow_llm=False when the message answers an address question: it then never goes to Gemini."""
     address = parsing.parse_address(text)
     result = Understanding(
@@ -125,17 +130,21 @@ def understand(text: str, customer_name: str | None = None, allow_llm: bool = Tr
         source="local",
         input_tokens=0,
         output_tokens=0,
+        abusive=safety.is_abusive(text),
+        review=False,
     )
-    # 1 and 2: STOP, then abuse. Local, and before anything else.
+    # 1 and 2: STOP, then abuse. Local, and before anything else. Rude and nothing more ends the chat.
     if safety.is_opt_out(text):
         result["intent"] = Intent.OPT_OUT.value
         return result
-    if safety.is_abusive(text):
+    if result["abusive"] and not asks_for_delivery(text, result):
         result["intent"] = Intent.ABUSE.value
         return result
 
-    # 3: dates, slots, yes or no, pincode and address.
-    intent = local_intent(text, result)
+    # 3: dates, slots, yes or no, pincode and address. A rude message goes past the shortcuts to
+    # Gemini, which decides whether to carry on, unless it holds an address: that never leaves here.
+    rude_and_unclear = result["abusive"] and not parsing.looks_like_address(text)
+    intent = None if rude_and_unclear else local_intent(text, result)
     if intent:
         result["intent"] = intent
         return result
@@ -152,14 +161,31 @@ def understand(text: str, customer_name: str | None = None, allow_llm: bool = Tr
             source="gemini",
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            review=extraction.review,
         )
+        # Gemini gives one intent, so "online pay kar dunga, kal shaam bhej do" may come back as a
+        # reschedule. Keep the payment or discount ask: the day and slot stay in the result, so the
+        # conversation agrees the re-attempt beside it.
+        if result["intent"] == Intent.RESCHEDULE.value and (result["day"] or result["slot"]):
+            asked = keyword_intent(text, result)
+            if asked in (Intent.PAY_ONLINE.value, Intent.ASKS_DISCOUNT.value):
+                result["intent"] = asked
         # Latin script could be English or Hinglish; Gemini tells those apart better than a word list.
         if extraction.language and result["language"] == "en":
             result["language"] = extraction.language
         return result
 
     result.update(intent=keyword_intent(text, result), source="keywords")
+    if result["abusive"] and result["intent"] in (Intent.UNCLEAR.value, Intent.OFF_TOPIC.value) and (result["day"] or result["slot"]):
+        # Rude, with no Gemini to read it, but it names a day or slot: try to book before ending the chat.
+        result["intent"] = Intent.RESCHEDULE.value
     return result
+
+
+def asks_for_delivery(text: str, found: Understanding) -> bool:
+    """Whether a message names a day or slot, gives an address, or asks to pay online."""
+    address_given = found["line1"] or found["landmark"] or found["pincode"]
+    return bool(found["day"] or found["slot"] or address_given or parsing.has_any(parsing.normalise(text), PAY_WORDS))
 
 
 # ==========================================
@@ -186,12 +212,17 @@ HUMAN_PHRASES = (
 def local_intent(text: str, found: Understanding) -> str | None:
     """Step 3: what the message means from local parsing alone, or None if it is not clear.
     An address is always settled here, because address text never goes to the LLM."""
-    if parsing.has_any(parsing.normalise(text), HUMAN_PHRASES):
+    normalised = parsing.normalise(text)
+    if parsing.has_any(normalised, HUMAN_PHRASES):
         return Intent.ASKS_HUMAN.value
+    # "Address sahi hai, I was out": the address stays, so what is left to agree is a new day.
+    if parsing.says_address_is_right(text):
+        return Intent.RESCHEDULE.value
     if parsing.mentions_address(text):
         return Intent.FIX_ADDRESS.value
-    # "Ghar pe nahi tha, parso subah" names a day and a slot: a reschedule, not a refusal.
-    if found["day"] and found["slot"] and not parsing.has_any(parsing.normalise(text), REFUSE_PHRASES):
+    # "Ghar pe nahi tha, parso subah" names a day and a slot: a reschedule, not a refusal. Beside a
+    # way to pay or a discount ask it is two things at once, so the next step reads the rest.
+    if found["day"] and found["slot"] and not (parsing.has_any(normalised, REFUSE_PHRASES) or asks_more(text, normalised)):
         return Intent.RESCHEDULE.value
     # "Tomorrow" or "शाम" alone, as typed or from a chat button, answers our question.
     if parsing.is_bare_day_or_slot(text):
@@ -263,9 +294,9 @@ OFF_TOPIC_WORDS = (
     "मैच", "क्रिकेट", "मौसम", "மேட்ச்", "கிரிக்கெட்", "வானிலை",
 )
 DELIVERY_WORDS = (
-    "deliver", "delivery", "come", "send", "bring", "drop", "works", "fine", "ok", "okay", "available",
+    "deliver", "delivery", "come", "send", "bring", "drop", "works", "fine", "ok", "okay", "available", "want it", "need it",
     "bhej", "bhejo", "bhejna", "aa jao", "aao", "aana", "aaiye", "aa jaiye", "de do", "dena", "theek",
-    "chalega", "भेज", "भेजो", "भेजिए", "आ जाइए", "आइए", "आना", "दे दो", "ठीक",
+    "chalega", "chahiye", "भेज", "भेजो", "भेजिए", "आ जाइए", "आइए", "आना", "दे दो", "ठीक",
     "வாருங்கள்", "வந்து", "அனுப்ப", "கொண்டு",
 )
 # Words about this delivery. A message with none of them, that asks something, is off topic.
@@ -275,6 +306,11 @@ DOMAIN_WORDS = (
     "out of town", "ghar", "ऑर्डर", "डिलीवरी", "पार्सल", "कूरियर", "नकद", "फ़ोन", "फोन",
     "ஆர்டர்", "டெலிவரி", "பார்சல்", "பணம்", "போன்",
 )
+
+
+def asks_more(text: str, normalised: str) -> bool:
+    """Whether a message asks for a discount or another way to pay, besides anything else in it."""
+    return parsing.has_any(normalised, DISCOUNT_WORDS + PAY_WORDS) or bool(re.search(r"\d+\s*%", text))
 
 
 def keyword_intent(text: str, found: Understanding) -> str:

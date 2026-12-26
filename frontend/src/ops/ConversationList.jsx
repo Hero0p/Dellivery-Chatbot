@@ -1,4 +1,4 @@
-// The list: metrics on top, then filters, then conversations with "needs human" first.
+// The list: metrics on top, then filters, then conversations with "needs human" first, then "needs review".
 // Filters live in the address bar, so a reload or the back button keeps them.
 import { useState } from "react";
 import { api, usePolling } from "../api.js";
@@ -147,12 +147,13 @@ function ConversationRow({ row }) {
     <li>
       <Link
         to={`/ops/c/${row.id}`}
-        className={`block px-4 py-3 hover:bg-slate-50 focus-visible:bg-slate-50 focus-visible:outline-none ${row.needs_human ? "border-l-4 border-amber-400" : "border-l-4 border-transparent"}`}
+        className={`block px-4 py-3 hover:bg-slate-50 focus-visible:bg-slate-50 focus-visible:outline-none ${row.needs_human || row.needs_review ? "border-l-4 border-amber-400" : "border-l-4 border-transparent"}`}
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="font-medium text-slate-900">{row.awb}</span>
           <span className="text-sm text-slate-500">{row.brand}</span>
           <Badge {...status} />
+          {row.needs_review && <Badge label="Review" tone="attention" />}
           {!row.proactive && <Badge label="Test" tone="ended" />}
           <span className="ml-auto text-xs text-slate-500">{formatTime(row.last_activity)}</span>
         </div>

@@ -136,6 +136,24 @@ def test_needs_human_comes_first_and_the_filters_work(desk: TestClient, fake: di
     assert ids(status="needs_human") == [] and ids(status="taken_over") == [handed]
 
 
+def test_a_flagged_chat_comes_after_needs_human_and_is_marked_reviewed(desk: TestClient, fake: dict[str, Any]) -> None:
+    quiet, _ = open_chat(fake)
+    flagged, _ = open_chat(fake)
+    handed, _ = open_chat(fake)
+    say(flagged, "Come tomorrow evening you idiots")  # rude, but the bot goes on and flags it
+    say(handed, "I want to talk to a human")
+    say(quiet, "Kal shaam aa jao")  # the newest activity, listed after both
+
+    rows = desk.get("/api/ops/conversations").json()["conversations"]
+    assert [row["id"] for row in rows] == [handed, flagged, quiet]
+    assert (rows[1]["needs_review"], rows[1]["review_reason"]) == (True, "RUDE")
+    assert [row["id"] for row in desk.get("/api/ops/conversations", params={"status": "needs_review"}).json()["conversations"]] == [flagged]
+
+    assert desk.post(f"/api/ops/conversations/{flagged}/reviewed").status_code == 200
+    assert view(desk, flagged)["needs_review"] is False
+    assert desk.post("/api/ops/conversations/999999/reviewed").status_code == 404
+
+
 def test_an_unknown_filter_value_is_refused(desk: TestClient) -> None:
     assert desk.get("/api/ops/conversations", params={"status": "LOST"}).status_code == 422
 

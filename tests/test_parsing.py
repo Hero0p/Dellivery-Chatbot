@@ -207,3 +207,18 @@ def test_a_yes_with_more_in_it_is_not_bare(text: str) -> None:
 @pytest.mark.parametrize("text", ["No", "nahi", "नहीं", "இல்லை", "No, wrong"])
 def test_bare_no(text: str) -> None:
     assert parsing.is_bare_no(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "right"),
+    [
+        ("Address sahi hai", True),
+        ("The address is correct, I was out", True),
+        ("पता सही है, मैं घर पर नहीं था", True),
+        ("Address sahi nahi hai", False),
+        ("The address is not correct", False),
+        ("Address sahi hai: Flat 2, MG Road, pincode 560001", False),  # it gives an address after all
+    ],
+)
+def test_the_address_is_right(text: str, right: bool) -> None:
+    assert parsing.says_address_is_right(text) == right

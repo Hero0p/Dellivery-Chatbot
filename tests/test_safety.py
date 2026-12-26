@@ -191,3 +191,10 @@ def test_no_template_promises_anything() -> None:
     for path in files:
         for text in all_strings(json.loads(path.read_text(encoding="utf-8"))):
             assert not safety.contains_promise(text), f"{path.name}: {text}"
+
+
+
+def test_a_upi_id_and_a_chat_link_never_reach_the_llm() -> None:
+    masked = safety.mask_for_llm("Send it tomorrow, I paid from ravi.k@okaxis, see /chat/AbC123xyz_-9")
+    assert masked is not None
+    assert "ravi.k@okaxis" not in masked and "okaxis" not in masked and "AbC123xyz" not in masked

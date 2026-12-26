@@ -286,6 +286,21 @@ def mentions_address(text: str) -> bool:
     return bool(found["line1"] or found["landmark"] or found["pincode"]) or has_any(normalise(text), ADDRESS_MENTIONS)
 
 
+# "The address is right": the courier's reason was wrong. Whole phrases only, so "address sahi nahi
+# hai" never matches. Tamil adds its "not" as an ending, so only a form with no negative is listed.
+ADDRESS_IS_RIGHT = (
+    "address is correct", "address is right", "address is fine", "address is ok", "address is okay",
+    "address sahi hai", "address sahi he", "address theek hai", "address thik hai", "sahi address hai",
+    "पता सही है", "पता ठीक है", "சரியான முகவரி தான்", "முகவரி சரிதான்",
+)
+
+
+def says_address_is_right(text: str) -> bool:
+    """The customer says the address we have is right, and gives no address."""
+    found = parse_address(text)
+    return not any(found.values()) and has_any(normalise(text), ADDRESS_IS_RIGHT)
+
+
 def looks_like_address(text: str) -> bool:
     """Whether a message may hold an address. When unsure, say yes: such text is never sent to the LLM."""
     return mentions_address(text) or has_any(normalise(text), ADDRESS_WORDS)

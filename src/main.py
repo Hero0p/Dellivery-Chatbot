@@ -215,7 +215,7 @@ def ops_session(request: Request) -> dict[str, bool]:
 # 5. OPS CONSOLE: CONVERSATIONS, TAKEOVER AND METRICS
 # ==========================================
 Status = Literal[
-    "needs_human", "taken_over", "OPENED", "COLLECTING", "CONFIRMING", "WRITING", "DONE", "OPTED_OUT", "CLOSED", "HUMAN"
+    "needs_human", "needs_review", "taken_over", "OPENED", "COLLECTING", "CONFIRMING", "WRITING", "DONE", "OPTED_OUT", "CLOSED", "HUMAN"
 ]
 INR_PER_USD = 88.0  # a fixed rate, for display only. LLM costs are stored in USD.
 # Why the desk's request was refused: the HTTP status, and what the console shows.
@@ -322,6 +322,13 @@ def ops_book(request: Request, conversation_id: int, body: DeskBookingBody) -> d
 def ops_hand_back(request: Request, conversation_id: int) -> dict[str, Any]:
     require_ops(request)
     return desk_reply(conversation.hand_back(conversation_id))
+
+
+@app.post("/api/ops/conversations/{conversation_id}/reviewed")
+def ops_reviewed(request: Request, conversation_id: int) -> dict[str, Any]:
+    """The desk has read a chat the bot flagged for review."""
+    require_ops(request)
+    return desk_reply(conversation.mark_reviewed(conversation_id))
 
 
 @app.post("/api/ops/demo")

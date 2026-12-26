@@ -484,7 +484,7 @@ OPTED_OUT_SQL = "EXISTS (SELECT 1 FROM opt_outs o WHERE o.tenant_id = s.tenant_i
 # Handed over to the desk, nobody there has taken the chat yet, and the customer may still be contacted.
 NEEDS_HUMAN_SQL = f"(c.state = 'HUMAN' AND c.taken_over_at IS NULL AND NOT {OPTED_OUT_SQL})"
 CONSOLE_ROW = f"""
-    SELECT c.id, c.state, c.proactive, c.taken_over_at, s.awb, s.brand, s.reason,
+    SELECT c.id, c.state, c.proactive, c.taken_over_at, c.needs_review, c.review_reason, s.awb, s.brand, s.reason,
            s.raw->'address'->>'city' AS city, coalesce(c.language, s.language) AS language,
            {OPTED_OUT_SQL} AS opted_out, {NEEDS_HUMAN_SQL} AS needs_human,
            left(last.text, 140) AS last_text, last.sender AS last_sender,
@@ -506,12 +506,14 @@ CONSOLE_FILTERS = {
 
 
 def console_list(filters: dict[str, str | None], limit: int = 200) -> dict[str, Any]:
-    """Conversations for the list, "needs human" first, then the most recent activity."""
+    """Conversations for the list: "needs human" first, then those flagged for review, then the most recent activity."""
     where = ["true"]
     params: list[Any] = []
     status = filters.get("status")
     if status == "needs_human":
         where.append(NEEDS_HUMAN_SQL)
+    elif status == "needs_review":
+        where.append("c.needs_review")
     elif status == "taken_over":
         where.append("c.state = 'HUMAN' AND c.taken_over_at IS NOT NULL")
     elif status == "OPTED_OUT":
@@ -527,7 +529,7 @@ def console_list(filters: dict[str, str | None], limit: int = 200) -> dict[str, 
     with connection() as conn:
         rows = conn.execute(
             f"SELECT * FROM ({CONSOLE_ROW} WHERE {condition}) listed"
-            " ORDER BY needs_human DESC, last_activity DESC, id DESC LIMIT %s",
+            " ORDER BY needs_human DESC, needs_review DESC, last_activity DESC, id DESC LIMIT %s",
             (*params, limit),
         ).fetchall()
         total = conn.execute(
@@ -558,7 +560,8 @@ def console_conversation(conversation_id: int) -> dict[str, Any] | None:
     with connection() as conn:
         convo = conn.execute(
             "SELECT c.id, c.state, c.language, c.draft, c.asking, c.proactive, c.remind_at, c.reminded,"
-            " c.taken_over_at, c.token, c.created_at, c.updated_at, s.id AS shipment_id, s.awb, s.brand, s.reason,"
+            " c.taken_over_at, c.needs_review, c.review_reason, c.token, c.created_at, c.updated_at,"
+            " s.id AS shipment_id, s.awb, s.brand, s.reason,"
             f" s.language AS language_hint, s.raw, {OPTED_OUT_SQL} AS opted_out"
             " FROM conversations c JOIN shipments s ON s.id = c.shipment_id WHERE c.id = %s",
             (conversation_id,),
@@ -592,6 +595,33 @@ def set_taken_over(conversation_id: int, taken_over_at: datetime | None, event_t
             (taken_over_at, conversation_id),
         ).fetchone()
         add_timeline_event(conn, row["shipment_id"], event_type, details)
+
+
+def flag_for_review(conversation_id: int, reason: str) -> None:
+    """Ask the desk to read this chat. The first reason is kept; flagging again changes nothing."""
+    with connection() as conn:
+        row = conn.execute(
+            "UPDATE conversations SET needs_review = true, review_reason = %s WHERE id = %s AND NOT needs_review"
+            " RETURNING shipment_id",
+            (reason, conversation_id),
+        ).fetchone()
+        if row:
+            add_timeline_event(conn, row["shipment_id"], "FLAGGED_FOR_REVIEW", {"reason": reason})
+
+
+def clear_review(conversation_id: int) -> bool:
+    """The desk has read the chat. False if there is no such conversation."""
+    with connection() as conn:
+        # The CTE reads the row before the update, as in save_conversation().
+        row = conn.execute(
+            "WITH old AS (SELECT needs_review FROM conversations WHERE id = %s)"
+            " UPDATE conversations c SET needs_review = false, review_reason = NULL FROM old WHERE c.id = %s"
+            " RETURNING c.shipment_id, old.needs_review AS was_flagged",
+            (conversation_id, conversation_id),
+        ).fetchone()
+        if row and row["was_flagged"]:
+            add_timeline_event(conn, row["shipment_id"], "REVIEWED", {})
+    return row is not None
 
 
 def has_pending_write(conversation_id: int) -> bool:

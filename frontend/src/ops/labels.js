@@ -13,6 +13,7 @@ export const STATES = {
 
 export const STATUS_FILTERS = [
   ["needs_human", "Needs human"],
+  ["needs_review", "Needs review"],
   ["taken_over", "Taken over"],
   ...Object.entries(STATES),
 ];
@@ -35,6 +36,13 @@ export const ACTIONS = {
   opt_out: "Opt-out",
 };
 
+// Why the bot flagged a chat for the desk to read. It carries on meanwhile.
+export const REVIEW_REASONS = {
+  RUDE: { short: "Rude, but wants the parcel", long: "The customer was rude but still wants the parcel, so the bot carried on." },
+  UNSURE: { short: "Gemini was not sure", long: "Gemini could not tell what the customer wants." },
+  REOPENED: { short: "Back after a close", long: "The chat was closed for abuse, and the customer came back asking for a delivery." },
+};
+
 export const SENDERS = { customer: "Customer", bot: "Bot", agent: "Desk" };
 
 export const SLOTS = { morning: "Morning", afternoon: "Afternoon", evening: "Evening" };
@@ -46,6 +54,8 @@ const EVENTS = {
   TAKEN_OVER: "Taken over by the desk",
   HANDED_BACK: "Handed back to the bot",
   DESK_BOOKING: "Booked by the desk",
+  FLAGGED_FOR_REVIEW: "Flagged for review",
+  REVIEWED: "Marked reviewed",
 };
 
 // Tones carry meaning and always come with a word, never colour alone.
@@ -126,6 +136,7 @@ export function eventDetail(event) {
   if (event.type === "STATE_CHANGED") return `${STATES[details.from] || details.from} → ${STATES[details.to] || details.to}`;
   if (event.type === "TAKEN_OVER") return `Was: ${STATES[details.from] || details.from}`;
   if (event.type === "HANDED_BACK") return `Now: ${STATES[details.to] || details.to}`;
+  if (event.type === "FLAGGED_FOR_REVIEW") return REVIEW_REASONS[details.reason]?.short || details.reason;
   const action = ACTIONS[details.action] || details.action || "";
   if (event.type === "DESK_BOOKING") return `${action}: ${writeStatus(details.status).label.toLowerCase()}`;
   if (details.error) return `${action}: ${details.error}`;
