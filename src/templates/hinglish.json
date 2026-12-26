@@ -64,7 +64,12 @@
     "chat_placeholder": "Message likhiye",
     "chat_send": "Bhejiye",
     "chat_not_sent": "Message nahi gaya. Connection check karke dobara bhejiye.",
-    "chat_team": "Dellivery team"
+    "chat_team": "Dellivery team",
+    "call_confirm_ask": "Kya yeh sahi hai? Haan boliye, ya bataiye kya badalna hai.",
+    "call_start": "AI agent se baat kijiye",
+    "call_end": "Call band kijiye",
+    "call_note": "Aap AI agent se baat kar rahe hain, aur audio Google process karta hai. Please apna address, phone number ya OTP mat boliye.",
+    "call_failed": "Call connect nahi hui. Microphone allow karke dobara try kijiye, ya yahin type kijiye."
   },
   "tones": {
     "formal": {

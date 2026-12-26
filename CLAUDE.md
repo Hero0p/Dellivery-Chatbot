@@ -9,13 +9,13 @@ Work in the style of a Forward Deployed Engineer: a small, working system on top
 
 ## Rules that must never break
 
-1. **The LLM only extracts.** It turns a masked message into JSON. Code decides, validates, writes to the TMS and picks the reply. The LLM never calls the TMS and never writes customer-facing text.
+1. **The LLM only extracts.** It turns a masked message into JSON. Code decides, validates, writes to the TMS and picks the reply. The LLM never calls the TMS and never writes customer-facing text. **One exception, agreed on 2026-12-27: on a voice call Gemini Live words its own speech.** It still books nothing: its function calls go through `conversation.voice_action()`, which needs a summary and the customer's own yes.
 2. **No write without a clear yes** to a confirmation we just showed. Opt-out is the one exception: act on it at once.
 3. **No double booking.** Save the write and its idempotency key in Postgres, commit, then call the TMS. Every retry reuses the saved key.
 4. **Never say "done" before the TMS confirms.** If retries run out, say the team will confirm, and leave the write pending.
 5. **Never promise** a refund, discount or free delivery.
 6. **STOP is final.** Check it before anything else, call the opt-out endpoint, confirm once, then send nothing more.
-7. **No phone number, address or customer name reaches Gemini or the logs.** Parse addresses locally. If unsure whether text contains an address, do not send it.
+7. **No phone number, address or customer name reaches Gemini or the logs.** Parse addresses locally. If unsure whether text contains an address, do not send it. On a voice call Gemini hears whatever the customer says, so the prompt holds nothing personal, the screen asks them not to say it, and addresses are typed in the chat. Voice stays off (`VOICE_ENABLED`) for real customers until legal agrees.
 8. **Never log or return a TMS key.**
 
 ## Stack
@@ -39,6 +39,7 @@ src/jobs.py           background loop: poll NDRs, send reminders, retry pending 
 src/conversation.py   handle_message() and the state machine
 src/extract.py        Gemini call, plus the keyword fallback
 src/parsing.py        dates, slots, pincodes and addresses, all local
+src/voice.py          the Gemini Live call: prompt, functions, browser token, the check for a spoken yes
 src/safety.py         masking, STOP, abuse, promise guard
 src/replies.py        picks a template by language and the brand's tone
 src/tms_client.py     every TMS call: rate limit, retries, paging, idempotency
@@ -149,7 +150,7 @@ States: `OPENED`, `COLLECTING`, `CONFIRMING`, `WRITING`, `DONE`. Exits: `OPTED_O
 ## Frontend
 
 - Display only. No business rules in React.
-- Poll every 2 to 3 seconds. No WebSockets.
+- Poll every 2 to 3 seconds. No WebSockets to our server. A voice call uses one, from the browser straight to Gemini Live.
 - Build into static files that FastAPI serves, so there is one URL and no CORS setup.
 - `/ops` needs a login. `/chat/:token` uses a long random token and shows only that conversation.
 

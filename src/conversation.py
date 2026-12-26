@@ -24,7 +24,7 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, TypedDict
 
-from src import db, extract, parsing, replies, safety, tms_client
+from src import db, extract, parsing, replies, safety, tms_client, voice
 
 log = logging.getLogger(__name__)
 
@@ -64,7 +64,14 @@ DEMO_CUSTOMER = "Test Customer"
 REOPEN_INTENTS = ("reschedule", "fix_address", "pay_online")
 # Questions the customer can answer with a yes or a no button.
 YES_NO_ASKS = ("confirm", "choice_cod", "choice_refused")
-CHAT_LABELS = ("chat_placeholder", "chat_send", "chat_not_sent", "chat_team")  # the chat screen's own words
+CHAT_LABELS = ("chat_placeholder", "chat_send", "chat_not_sent", "chat_team", "call_start", "call_end", "call_note", "call_failed")  # the chat screen's own words
+
+# A call is offered while the bot has the chat and a change is still possible.
+VOICE_STATES = ("OPENED", "COLLECTING", "CONFIRMING", "DONE")
+VOICE_INTENTS = {
+    "offer_delivery": "reschedule", "offer_prepaid": "pay_online", "offer_return": "refuse", "confirm": "confirm",
+    "stop_messages": "opt_out", "ask_for_person": "asks_human",
+}
 
 # One lock per conversation, so two messages for one chat are handled one after the other: a second
 # "yes" sees the booking the first one made. The lock is in memory because the app runs one process
@@ -251,10 +258,12 @@ def send_reply(convo: dict[str, Any], parts: list[str], now: datetime) -> list[s
     return [reply]
 
 
-def respond(convo: dict[str, Any], text: str, now: datetime) -> list[str]:
-    # An answer to an address question never goes to the LLM, even masked.
-    found = extract.understand(text, customer_name(convo), allow_llm=convo["asking"] not in ADDRESS_ASKS)
-    record_llm_call(convo, found)
+def respond(convo: dict[str, Any], text: str, now: datetime, found: extract.Understanding | None = None) -> list[str]:
+    """What the bot does with one message. A voice call passes found: what its function call asks for."""
+    if found is None:
+        # An answer to an address question never goes to the LLM, even masked.
+        found = extract.understand(text, customer_name(convo), allow_llm=convo["asking"] not in ADDRESS_ASKS)
+        record_llm_call(convo, found)
     lang = convo["language"] = brand_language(convo, reply_language(convo["language"], found, text))
     intent = found["intent"]
 
@@ -804,6 +813,7 @@ def chat_view(conversation_id: int, now: datetime | None = None) -> dict[str, An
         "labels": {key: say(key, lang) for key in CHAT_LABELS},
         "messages": db.get_messages(conversation_id),
         "quick_replies": quick_replies(convo, now),
+        "voice": voice.enabled() and convo["state"] in VOICE_STATES,
     }
 
 
@@ -833,7 +843,96 @@ def quick_replies(convo: dict[str, Any], now: datetime) -> list[str]:
 
 
 # ==========================================
-# 10. THE NDR DESK: TAKEOVER, REPLIES AND BOOKINGS
+# 10. THE CUSTOMER'S VOICE CALL
+# ==========================================
+def start_voice(conversation_id: int, now: datetime | None = None) -> dict[str, Any] | None:
+    """What the browser needs to call Gemini Live. None if this chat may not have a call now."""
+    now = now or utc_now()
+    convo = db.get_conversation(conversation_id)
+    if not voice.enabled() or convo["state"] not in VOICE_STATES or db.is_opted_out(convo["tenant_id"], convo["phone"]):
+        return None
+    if db.count_timeline_events(convo["shipment_id"], "VOICE_CALL_STARTED") >= voice.MAX_CALLS:
+        return None
+    setup = voice.session_setup(
+        convo["brand"], convo["reason"], chat_language(convo), brand_settings(convo)["allowed_actions"],
+        replies.format_days(parsing.bookable_days(now), now, "en"), now.astimezone(parsing.IST).strftime("%A %d %B"),
+    )
+    token = voice.create_token(setup, now)
+    if token is None:
+        return None
+    db.save_timeline_event(convo["shipment_id"], "VOICE_CALL_STARTED", {"model": voice.model()})
+    return {"token": token, "url": voice.SOCKET_URL, "model": setup["model"], "max_seconds": voice.MAX_CALL_MINUTES * 60}
+
+
+def voice_line(conversation_id: int, sender: str, text: str, now: datetime | None = None) -> dict[str, Any]:
+    """One finished line of the call, by the customer or the agent, kept in the chat for the desk.
+    STOP is acted on here, whether or not Gemini noticed it."""
+    now = now or utc_now()
+    with conversation_lock(conversation_id):
+        convo = db.get_conversation(conversation_id)
+        db.save_message(conversation_id, sender, text)
+        if sender == "customer" and convo["state"] != "OPTED_OUT" and safety.is_opt_out(text):
+            return voice_answer(convo, send_reply(convo, opt_out(convo, chat_language(convo)), now))
+        if sender == "bot" and voice.sounds_like_promise(text):
+            # Gemini words its own speech, so a promise cannot be blocked, only caught: correct it at once.
+            db.flag_for_review(conversation_id, "PROMISE")
+            return voice_answer(convo, [say("no_promise", chat_language(convo))])
+        return voice_answer(convo, [])
+
+
+def voice_action(conversation_id: int, action: str, day: str | None, slot: str | None, heard: str, now: datetime | None = None) -> dict[str, Any]:
+    """A function call from the voice agent. It goes through respond(), like a chat message, so the
+    dates, the brand's rules, the summary and the safe write are the same."""
+    now = now or utc_now()
+    with conversation_lock(conversation_id):
+        convo = db.get_conversation(conversation_id)
+        if convo["state"] in EXITS or db.is_opted_out(convo["tenant_id"], convo["phone"]):
+            return voice_answer(convo, [])
+        lang = chat_language(convo)
+        if action == "confirm" and convo["state"] == "DONE":
+            # Already in the TMS, for example after a Yes tapped on the screen. Nothing more is written.
+            return {**voice_answer(convo, [say("done_ack", lang, tone=brand_settings(convo)["tone"])]), "confirmed": True}
+        if action == "confirm":
+            reattempt = next((outcome for outcome in convo["draft"] if outcome["action"] == "reattempt"), None)
+            if convo["state"] != "CONFIRMING" or not voice.says_yes(heard, lang, reattempt, now):
+                # Not a clear yes to a summary we gave: nothing is written (CLAUDE.md rule 2).
+                again = summary(convo["draft"], lang, now) if convo["state"] == "CONFIRMING" else say("unclear", lang)
+                return voice_answer(convo, [again])
+        found = extract.understand(heard, allow_llm=False)
+        found.update(intent=VOICE_INTENTS[action], day=None, slot=None, away=None, pincode=None, line1=None, landmark=None, abusive=False, review=False)
+        if action == "offer_delivery":
+            found.update(day=day, slot=slot)
+        writes_before = db.confirmed_actions(conversation_id)
+        parts = respond(convo, heard, now, found)
+        db.save_conversation(convo)
+        schedule_reminder(convo, now)
+        answer = voice_answer(convo, parts)
+        answer["confirmed"] = action == "confirm" and convo["state"] == "DONE" or db.confirmed_actions(conversation_id) != writes_before
+        return answer
+
+
+def end_voice(conversation_id: int, now: datetime | None = None) -> None:
+    """The call is over: record its length and an upper estimate of its cost. A second end is ignored."""
+    now = now or utc_now()
+    convo = db.get_conversation(conversation_id)
+    started = db.open_voice_call(convo["shipment_id"])
+    if started is None:
+        return
+    seconds = min(max((now - started).total_seconds(), 0), voice.MAX_CALL_MINUTES * 60)
+    db.save_timeline_event(convo["shipment_id"], "VOICE_CALL_ENDED", {"seconds": round(seconds)})
+    db.save_llm_call(conversation_id, voice.model(), 0, 0, seconds / 60 * voice.USD_PER_MINUTE)
+
+
+def voice_answer(convo: dict[str, Any], parts: list[str]) -> dict[str, Any]:
+    """tell_customer is one of our templates. end: hang up, because the bot may say nothing more."""
+    lang = chat_language(convo)
+    # "Reply YES" is for typing. On a call the agent asks it aloud.
+    told = "\n".join(parts).replace(say("confirm_ask", lang), say("call_confirm_ask", lang))
+    return {"tell_customer": told, "state": convo["state"], "confirmed": False, "end": convo["state"] in EXITS}
+
+
+# ==========================================
+# 11. THE NDR DESK: TAKEOVER, REPLIES AND BOOKINGS
 # ==========================================
 def desk_view(conversation_id: int, now: datetime | None = None) -> dict[str, Any] | None:
     """One conversation for the ops console, with what the desk may do next and the days it may
@@ -1029,7 +1128,7 @@ def prepaid_possible(raw: dict[str, Any], confirmed: set[str]) -> bool:
 
 
 # ==========================================
-# 11. HELPERS
+# 12. HELPERS
 # ==========================================
 def say(key: str, lang: str, **values: str) -> str:
     return replies.render(key, lang, **values)

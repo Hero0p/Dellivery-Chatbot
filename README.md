@@ -7,7 +7,7 @@ When a cash-on-delivery attempt fails (an NDR, non-delivery report), this agent 
 - **Try it as a customer:** in the console, open **Demo: create a test shipment**, press **Create and open**, then **Open the customer's chat**, on a phone if you like.
 - **Evaluator endpoints:** `POST /api/eval/conversations` with `{"awb", "tms_api_key"}`, then `POST /api/eval/conversations/{id}/messages` with `{"text"}`.
 
-Phases 0 to 9 of [docs/plan.md](docs/plan.md) are built. Phase 10, the bonus voice call, is not. Two Phase 9 items need people and are still open: a native Hindi speaker and a native Tamil speaker reading every template ([docs/template_review.md](docs/template_review.md)), and a backup demo video.
+Phases 0 to 9 of [docs/plan.md](docs/plan.md) are built. Of Phase 10, the bonus, a voice call with an AI agent in the browser is built and off by default ([step 19](docs/instructions.md)); calling a phone number is not. Two Phase 9 items need people and are still open: a native Hindi speaker and a native Tamil speaker reading every template ([docs/template_review.md](docs/template_review.md)), and a backup demo video.
 
 ## How it works
 

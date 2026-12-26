@@ -40,6 +40,7 @@ export const ACTIONS = {
 export const REVIEW_REASONS = {
   RUDE: { short: "Rude, but wants the parcel", long: "The customer was rude but still wants the parcel, so the bot carried on." },
   UNSURE: { short: "Gemini was not sure", long: "Gemini could not tell what the customer wants." },
+  PROMISE: { short: "Voice agent may have promised", long: "The AI voice agent used promise words, such as refund or discount. Read what it said." },
   REOPENED: { short: "Back after a close", long: "The chat was closed for abuse, and the customer came back asking for a delivery." },
 };
 
@@ -58,6 +59,8 @@ const EVENTS = {
   REVIEWED: "Marked reviewed",
   NOT_ALLOWED_FOR_BRAND: "Not allowed for this brand",
   HANDED_OVER: "Handed to the desk by the bot",
+  VOICE_CALL_STARTED: "Voice call started",
+  VOICE_CALL_ENDED: "Voice call ended",
 };
 
 const HANDOVER_REASONS = {
@@ -157,6 +160,8 @@ export function eventDetail(event) {
   if (event.type === "HANDED_BACK") return `Now: ${STATES[details.to] || details.to}`;
   if (event.type === "FLAGGED_FOR_REVIEW") return REVIEW_REASONS[details.reason]?.short || details.reason;
   if (event.type === "NOT_ALLOWED_FOR_BRAND") return `${actionList(details.actions)}: handed to the desk`;
+  if (event.type === "VOICE_CALL_STARTED") return details.model;
+  if (event.type === "VOICE_CALL_ENDED") return `${details.seconds} seconds`;
   if (event.type === "HANDED_OVER") return HANDOVER_REASONS[details.reason] || details.reason;
   const action = ACTIONS[details.action] || details.action || "";
   if (event.type === "DESK_BOOKING") return `${action}: ${writeStatus(details.status).label.toLowerCase()}`;

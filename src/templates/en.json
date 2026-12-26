@@ -64,7 +64,12 @@
     "chat_placeholder": "Type a message",
     "chat_send": "Send",
     "chat_not_sent": "Not sent. Check your connection and try again.",
-    "chat_team": "Dellivery team"
+    "chat_team": "Dellivery team",
+    "call_confirm_ask": "Is that right? Please say yes, or tell me what to change.",
+    "call_start": "Talk to our AI agent",
+    "call_end": "End call",
+    "call_note": "You are talking to an AI agent, and Google processes the audio. Please do not say your address, phone number or OTP.",
+    "call_failed": "The call did not connect. Allow the microphone and try again, or keep typing here."
   },
   "tones": {
     "formal": {

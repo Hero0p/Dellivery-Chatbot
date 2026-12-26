@@ -85,11 +85,11 @@ Expected: `Tables and role ready. The app logs in as ndr_app.` Running it again 
 pytest -q
 ```
 
-Expected: `525 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
+Expected: `564 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
 
-Without `TEST_DATABASE_URL` you get `333 passed, 192 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
+Without `TEST_DATABASE_URL` you get `348 passed, 216 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
 
-Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` and the sample replay in `tests/test_evals.py` are skipped too: `327 passed, 193 skipped` with no database, and `518 passed, 2 skipped` with one.
+Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` and the sample replay in `tests/test_evals.py` are skipped too: `342 passed, 217 skipped` with no database, and `557 passed, 2 skipped` with one.
 
 No test calls the real TMS or Gemini. They use the fake TMS in `tests/fake_tms.py` and the fake Gemini in `tests/conftest.py`, and any other call fails the test.
 
@@ -439,7 +439,7 @@ Expected: `0 hits` for each file. It prints only where a hit is and what kind, n
 
 ## 17. Tests on GitHub, and the template review
 
-`.github/workflows/tests.yml` runs on every push and pull request: `pytest -q` against a throwaway Postgres 17, and the React build. It needs no secrets. Expected: both jobs green, with the two sample tests skipped because the data pack is not in the repo. The same run on a clean copy of the repo, locally: `447 passed, 2 skipped`.
+`.github/workflows/tests.yml` runs on every push and pull request: `pytest -q` against a throwaway Postgres 17, and the React build. It needs no secrets. Expected: both jobs green, with the two sample tests skipped because the data pack is not in the repo. The same run on a clean copy of the repo, on 2026-12-26, locally: `447 passed, 2 skipped`.
 
 `docs/template_review.md` lists every template in all four languages, for a native Hindi speaker and a native Tamil speaker to read and sign off. After any change to `src/templates/`, run:
 
@@ -447,7 +447,7 @@ Expected: `0 hits` for each file. It prints only where a hit is and what kind, n
 python -m scripts.template_sheet
 ```
 
-Expected: `Wrote docs/template_review.md: 56 templates in 4 languages.` `pytest -q` fails until the sheet matches the templates.
+Expected: `Wrote docs/template_review.md: 61 templates in 4 languages.` `pytest -q` fails until the sheet matches the templates.
 
 ## 18. Before you commit: keep the data pack and secrets out of git
 
@@ -462,3 +462,28 @@ git status --short --untracked-files=all
 ```
 
 Expected: no path under `client/`, `data/raw/`, `.venv/`, `frontend/node_modules/` or `frontend/dist/`, and no `.env`.
+
+## 19. Talk to the AI agent on a voice call
+
+The customer presses **Talk to our AI agent** on the chat page and speaks to Gemini Live in the browser. No phone number or phone provider is involved. It needs no database change and no new package.
+
+| Setting | Value |
+|---|---|
+| `VOICE_ENABLED` | `true` to show the button. Off by default |
+| `GEMINI_API_KEY` | as in step 7, on a paid project |
+| `VOICE_MODEL` | empty for `gemini-3.8-live`. `gemini-4-live` answered Hinglish in Bengali when we tried it |
+
+Start the app (step 5), open a demo chat (step 11), press the button and allow the microphone. Browsers allow the microphone only over HTTPS or on `localhost`.
+
+Expected:
+- The agent greets you and says it is an AI. Say "come tomorrow evening": it reads back the day, date and slot, and the summary shows on screen.
+- Say "yes": it says the delivery is booked only after the TMS confirms. Both sides of the call appear in the chat and the console.
+- Say "stop messaging me": the call ends at once and you are opted out. A bare "stop" does this too, as in the chat.
+- Tap Yes or type in the chat during the call, for example an address or when speech is misheard: the bot answers there, and the agent says it aloud.
+- Ask for a person: the call ends and the chat is under "Needs human".
+
+How it is kept safe: the browser gets a token for one call, locked to our prompt and functions, and never the Gemini key. Gemini can only ask for a change. Our server checks the day and the brand, writes the summary, and books only if the customer's own words since then were a yes. Gemini words its own speech, so a promise cannot be blocked: if it uses promise words, the server tells it to correct itself and flags the chat **Voice agent may have promised**. Google processes the audio, so get legal's approval before real customers use it.
+
+Limits: 10 minutes a call and 5 calls a chat. The cost is recorded as $0.023 a minute, an upper estimate from the Gemini price page.
+
+Last run, 2026-12-27, in Chrome with recorded speech, real Gemini Live and the fake TMS: English, Hinglish and Tamil each booked once, and a spoken STOP opted out and ended the call. Not tested: a phone's browser, a real microphone in a noisy room, or the live app.

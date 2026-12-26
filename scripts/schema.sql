@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     reminded        boolean NOT NULL DEFAULT false, -- the one reminder for this silence was sent
     taken_over_at   timestamptz,                   -- set while a person at the NDR desk has the chat
     needs_review    boolean NOT NULL DEFAULT false, -- the desk should read this chat; the bot carries on
-    review_reason   text,                          -- why: RUDE, UNSURE or REOPENED
+    review_reason   text,                          -- why: RUDE, UNSURE, REOPENED or PROMISE
     token           text NOT NULL UNIQUE,          -- the /chat/:token link
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now()

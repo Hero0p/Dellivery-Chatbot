@@ -2,6 +2,7 @@
 // and a button sends its label as an ordinary message.
 import { useEffect, useRef, useState } from "react";
 import { api, usePolling } from "../api.js";
+import Call from "./Call.jsx";
 
 // The customer's own clock: they are in India, and it matches their phone.
 const TIME = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -12,6 +13,7 @@ export default function Chat({ token }) {
   const [sending, setSending] = useState(null); // { text, count } while the bot works on a message
   const [typed, setTyped] = useState("");
   const [notSent, setNotSent] = useState(false);
+  const calling = useRef(null); // the voice call, while there is one
 
   async function send(text, fromBox) {
     text = text.trim();
@@ -20,7 +22,10 @@ export default function Chat({ token }) {
     setNotSent(false);
     if (fromBox) setTyped("");
     try {
-      show(await api(`${path}/messages`, { method: "POST", body: { text } }));
+      const fresh = await api(`${path}/messages`, { method: "POST", body: { text } });
+      show(fresh);
+      const last = fresh.messages.at(-1);
+      if (last?.sender === "bot") calling.current?.tell(last.text);
     } catch {
       setNotSent(true);
       if (fromBox) setTyped(text);
@@ -61,6 +66,7 @@ export default function Chat({ token }) {
               {labels.chat_not_sent}
             </p>
           )}
+          <Call path={path} labels={labels} offered={data.voice} calling={calling} />
           {!sending && data.quick_replies.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {data.quick_replies.map((reply) => (

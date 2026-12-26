@@ -392,6 +392,24 @@ def save_timeline_event(shipment_id: int, event_type: str, details: dict[str, An
         add_timeline_event(conn, shipment_id, event_type, details)
 
 
+def count_timeline_events(shipment_id: int, event_type: str) -> int:
+    with connection() as conn:
+        return conn.execute(
+            "SELECT count(*) AS n FROM timeline_events WHERE shipment_id = %s AND type = %s", (shipment_id, event_type)
+        ).fetchone()["n"]
+
+
+def open_voice_call(shipment_id: int) -> datetime | None:
+    """When the last voice call started, or None if it has already ended."""
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT type, at FROM timeline_events WHERE shipment_id = %s"
+            " AND type IN ('VOICE_CALL_STARTED', 'VOICE_CALL_ENDED') ORDER BY id DESC LIMIT 1",
+            (shipment_id,),
+        ).fetchone()
+    return row["at"] if row and row["type"] == "VOICE_CALL_STARTED" else None
+
+
 # ==========================================
 # 8. BACKGROUND JOBS
 # ==========================================

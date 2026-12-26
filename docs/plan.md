@@ -334,7 +334,7 @@ Label rescued as "booked", because the sandbox cannot show whether the parcel wa
 
 ## Phase 10: Bonus
 
-The pincode check and Hindi/Tamil replies are already built. A voice call for customers who do not reply is the remaining item. Start it only when phases 0 to 9 are finished, because it needs a telephony account, call consent and Hindi speech testing.
+The pincode check and Hindi/Tamil replies are already built. The voice call is built as a call in the browser: the customer presses a button on the chat page and talks to Gemini Live (`docs/instructions.md`, step 19). Calling a customer's phone is not built. It needs a phone provider, a 1601-series number, consent and legal approval.
 
 ---
 

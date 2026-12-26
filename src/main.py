@@ -22,7 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from src import conversation, db, jobs, safety
+from src import conversation, db, extract, jobs, safety, voice
 
 ROOT = Path(__file__).resolve().parent.parent
 # Built by `npm run build` in frontend/. The Dockerfile copies it to the same place.
@@ -397,7 +397,54 @@ def chat_message(token: str, body: MessageBody) -> dict[str, Any]:
 
 
 # ==========================================
-# 7. REACT APP
+# 7. THE CUSTOMER'S VOICE CALL (only with VOICE_ENABLED=true)
+# ==========================================
+class VoiceLineBody(BaseModel):
+    sender: Literal["customer", "bot"]
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class VoiceActionBody(BaseModel):
+    action: Literal["offer_delivery", "offer_prepaid", "offer_return", "confirm", "stop_messages", "ask_for_person"]
+    day: extract.Day | None = None
+    slot: extract.Slot | None = None
+    heard: str = Field(default="", max_length=2000)
+
+
+def voice_conversation(token: str) -> int:
+    if not voice.enabled():
+        raise HTTPException(status_code=404)
+    return chat_conversation(token)
+
+
+@app.post("/api/chat/{token}/voice/start")
+def voice_start(token: str) -> dict[str, Any]:
+    """A short-lived Gemini Live token for one call, locked to our prompt. Never the Gemini key."""
+    started = conversation.start_voice(voice_conversation(token))
+    if started is None:
+        raise HTTPException(status_code=409, detail="A call is not possible right now. Please use the chat.")
+    return started
+
+
+@app.post("/api/chat/{token}/voice/line")
+def voice_line(token: str, body: VoiceLineBody) -> dict[str, Any]:
+    return conversation.voice_line(voice_conversation(token), body.sender, body.text)
+
+
+@app.post("/api/chat/{token}/voice/action")
+def voice_action(token: str, body: VoiceActionBody) -> dict[str, Any]:
+    """What the voice agent asks for. Answers once any TMS write has finished."""
+    return conversation.voice_action(voice_conversation(token), body.action, body.day, body.slot, body.heard)
+
+
+@app.post("/api/chat/{token}/voice/end")
+def voice_end(token: str) -> dict[str, bool]:
+    conversation.end_voice(voice_conversation(token))
+    return {"ok": True}
+
+
+# ==========================================
+# 8. REACT APP
 # ==========================================
 # Registered last, so every API route above wins over this catch-all.
 @app.get("/{path:path}", include_in_schema=False)

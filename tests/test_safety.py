@@ -198,3 +198,13 @@ def test_a_upi_id_and_a_chat_link_never_reach_the_llm() -> None:
     masked = safety.mask_for_llm("Send it tomorrow, I paid from ravi.k@okaxis, see /chat/AbC123xyz_-9")
     assert masked is not None
     assert "ravi.k@okaxis" not in masked and "okaxis" not in masked and "AbC123xyz" not in masked
+
+
+@pytest.mark.parametrize("text", ["स्टॉप", "स्टॉप।", "ஸ்டாப்", "ஸ்டாப்.", "please स्टॉप"])
+def test_stop_in_hindi_or_tamil_letters_is_an_opt_out(text: str) -> None:
+    # Bug found on a voice call: a spoken "STOP" was written down as "ஸ்டாப்" and missed.
+    assert safety.is_opt_out(text)
+
+
+def test_a_bus_stop_is_not_an_opt_out() -> None:
+    assert not safety.is_opt_out("बस स्टॉप के पास") and not safety.is_opt_out("பஸ் ஸ்டாப் அருகில்")

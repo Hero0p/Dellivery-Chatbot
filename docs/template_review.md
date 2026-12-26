@@ -413,6 +413,41 @@ letters, as people type it on their phones.
 - **Tamil:** Dellivery குழு
 - **Hinglish:** Dellivery team
 
+### `call_confirm_ask`
+
+- **English:** Is that right? Please say yes, or tell me what to change.
+- **Hindi:** क्या यह सही है? हाँ बोलिए, या बताइए कि क्या बदलना है।
+- **Tamil:** இது சரியா? ஆம் என்று சொல்லுங்கள், அல்லது எதை மாற்ற வேண்டும் என்று சொல்லுங்கள்.
+- **Hinglish:** Kya yeh sahi hai? Haan boliye, ya bataiye kya badalna hai.
+
+### `call_start`
+
+- **English:** Talk to our AI agent
+- **Hindi:** AI एजेंट से बात करें
+- **Tamil:** AI உதவியாளருடன் பேசுங்கள்
+- **Hinglish:** AI agent se baat kijiye
+
+### `call_end`
+
+- **English:** End call
+- **Hindi:** कॉल बंद करें
+- **Tamil:** அழைப்பை முடிக்கவும்
+- **Hinglish:** Call band kijiye
+
+### `call_note`
+
+- **English:** You are talking to an AI agent, and Google processes the audio. Please do not say your address, phone number or OTP.
+- **Hindi:** आप AI एजेंट से बात कर रहे हैं, और ऑडियो Google प्रोसेस करता है। कृपया अपना पता, फ़ोन नंबर या OTP न बोलें।
+- **Tamil:** நீங்கள் AI உதவியாளருடன் பேசுகிறீர்கள், ஆடியோவை Google செயலாக்குகிறது. உங்கள் முகவரி, தொலைபேசி எண் அல்லது OTP-ஐ சொல்ல வேண்டாம்.
+- **Hinglish:** Aap AI agent se baat kar rahe hain, aur audio Google process karta hai. Please apna address, phone number ya OTP mat boliye.
+
+### `call_failed`
+
+- **English:** The call did not connect. Allow the microphone and try again, or keep typing here.
+- **Hindi:** कॉल कनेक्ट नहीं हुई। माइक्रोफ़ोन की अनुमति देकर फिर कोशिश करें, या यहीं लिखें।
+- **Tamil:** அழைப்பு இணையவில்லை. மைக்ரோஃபோனை அனுமதித்து மீண்டும் முயலுங்கள், அல்லது இங்கேயே எழுதுங்கள்.
+- **Hinglish:** Call connect nahi hui. Microphone allow karke dobara try kijiye, ya yahin type kijiye.
+
 ## The formal tone
 
 A brand with the formal tone (brand_config) gets these instead of the ones above with the same name.

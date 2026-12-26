@@ -32,6 +32,8 @@ OPT_OUT_PHRASES = (
     "messages mat", "msg mat", "sms mat", "मैसेज मत", "मैसेज बंद", "मेसेज मत", "संदेश मत", "संदेश बंद", "भेजना बंद",
 )
 STOP_ALONE = ("stop", "stop please", "please stop", "pls stop", "stop pls", "stop all", "stop stop", "band karo", "बंद करो", "நிறுத்து", "நிறுத்துங்கள்")
+# The English word "stop" in Hindi and Tamil letters, as people type it and as a voice call writes it down.
+STOP_SPELLINGS = ("स्टॉप", "स्टाप", "स्टोप", "ஸ்டாப்", "ஸ்டொப்", "ஸ்டாப்பு")
 TAMIL_MESSAGE_WORDS = ("மெசேஜ்", "செய்தி", "குறுஞ்செய்தி")
 TAMIL_DONT = ("அனுப்பாத", "அனுப்ப வேண்டாம்", "நிறுத்த")
 
@@ -39,6 +41,8 @@ TAMIL_DONT = ("அனுப்பாத", "அனுப்ப வேண்டா
 def is_opt_out(text: str) -> bool:
     """STOP is final, so this runs before anything else."""
     normalised = parsing.normalise(text)
+    for spelling in STOP_SPELLINGS:
+        normalised = normalised.replace(f" {spelling} ", " stop ")
     if normalised.strip() in STOP_ALONE or parsing.has_any(normalised, OPT_OUT_PHRASES):
         return True
     # "STOP" typed in capitals inside a longer message is a command, unless it is part of an insult.
