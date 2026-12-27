@@ -1,6 +1,6 @@
 // Words and formats for the console. Display only: what happens next is decided by the server.
 
-export const STATES = {
+const STATES = {
   OPENED: "Opened",
   COLLECTING: "Collecting details",
   CONFIRMING: "Waiting for a yes",

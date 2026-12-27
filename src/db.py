@@ -605,10 +605,10 @@ def console_conversation(conversation_id: int) -> dict[str, Any] | None:
     Nothing here holds a TMS key, and the idempotency keys are left out as well."""
     with connection() as conn:
         convo = conn.execute(
-            "SELECT c.id, c.state, c.language, c.draft, c.asking, c.proactive, c.remind_at, c.reminded,"
-            " c.taken_over_at, c.needs_review, c.review_reason, c.token, c.created_at, c.updated_at,"
+            "SELECT c.id, c.state, c.language, c.draft, c.proactive,"
+            " c.taken_over_at, c.needs_review, c.review_reason, c.token,"
             " s.id AS shipment_id, s.awb, s.brand, s.reason,"
-            f" s.language AS language_hint, s.raw, {OPTED_OUT_SQL} AS opted_out," + BRAND_COLUMNS +
+            f" s.raw, {OPTED_OUT_SQL} AS opted_out," + BRAND_COLUMNS +
             " FROM conversations c JOIN shipments s ON s.id = c.shipment_id" + BRAND_JOIN + " WHERE c.id = %s",
             (conversation_id,),
         ).fetchone()
@@ -618,7 +618,7 @@ def console_conversation(conversation_id: int) -> dict[str, Any] | None:
             "SELECT id, sender, text, sent_at FROM messages WHERE conversation_id = %s ORDER BY id", (conversation_id,)
         ).fetchall()
         convo["writes"] = conn.execute(
-            "SELECT id, action, payload, status, tries, last_error, created_at, updated_at"
+            "SELECT id, action, payload, status, tries, last_error, updated_at"
             " FROM tms_writes WHERE conversation_id = %s ORDER BY id",
             (conversation_id,),
         ).fetchall()

@@ -270,7 +270,6 @@ def desk_reply(answer: conversation.DeskAnswer) -> dict[str, Any]:
     message = BOOKING_RESULTS.get(answer["status"]) or BOOKING_RESULTS.get(answer["error_code"] or "")
     return {
         "status": answer["status"],
-        "error_code": answer["error_code"],
         "message": message or f"The TMS refused it ({answer['error_code']}). Nothing was booked.",
     }
 

@@ -59,7 +59,6 @@ BLOCKED_UNTIL: dict[str, float] = {}  # key id -> when a 429 lets us send again
 class TmsReply(TypedDict):
     status: int | None  # None: no response arrived (a timeout or a connection error)
     body: dict[str, Any]
-    replayed: bool  # idempotent-replay: the TMS sent back its first answer for this key (Q4)
     tries: int
 
 
@@ -168,7 +167,7 @@ def request(
     if idempotency_key:
         headers["Idempotency-Key"] = idempotency_key
     safe_path = loggable(path)
-    reply = TmsReply(status=None, body={}, replayed=False, tries=0)
+    reply = TmsReply(status=None, body={}, tries=0)
 
     for attempt in range(1, MAX_TRIES + 1):
         wait_for_turn(api_key)
@@ -177,7 +176,7 @@ def request(
         except httpx.TransportError as error:
             # On a write, no answer means "unknown", not "failed". Retry with the same key.
             log.warning("TMS %s %s: %s on try %d", method, safe_path, type(error).__name__, attempt)
-            reply = TmsReply(status=None, body={}, replayed=False, tries=attempt)
+            reply = TmsReply(status=None, body={}, tries=attempt)
             if attempt < MAX_TRIES:
                 sleep(backoff_seconds(attempt))
             continue
@@ -185,7 +184,6 @@ def request(
         reply = TmsReply(
             status=response.status_code,
             body=parse_body(response),
-            replayed=response.headers.get("idempotent-replay", "").lower() == "true",
             tries=attempt,
         )
         if response.status_code == 429:

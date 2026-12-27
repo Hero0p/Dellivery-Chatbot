@@ -1,7 +1,7 @@
 // Every call to our own API. It is the same site, so the session cookie goes along by itself.
 import { useEffect, useRef, useState } from "react";
 
-export const POLL_MS = 2500; // CLAUDE.md: poll every 2 to 3 seconds, no WebSockets
+const POLL_MS = 2500; // CLAUDE.md: poll every 2 to 3 seconds, no WebSockets
 
 let onLoggedOut = () => {};
 
