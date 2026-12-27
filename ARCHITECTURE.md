@@ -45,6 +45,10 @@ flowchart LR
 - **One entry point.** The customer's chat, the eval endpoints and the background job all go through `handle_message()`. No route has logic the others would miss.
 - **Imports go one way:** `main` and `jobs` call `conversation`, which calls everything else. `tms_client`, `parsing` and `safety` never import `conversation`.
 
+The same parts, sketched by hand: a customer's message comes in through `main.py`, which also starts the job.
+
+![Hand-drawn sketch of the request path: the customer sends a message to main.py, the service entry point, which opens the database (db.py), hands the message to the conversation handler (conversation.py) and schedules outreach through the proactive jobs (jobs.py), which start proactive chats; the handler saves the conversation and resolves the delivery](docs/images/Screenshot_2026-12-27-15-19-20-656_com.miui.creation.jpg)
+
 ## 2. One customer message
 
 `handle_message(conversation_id, text)` runs these steps in order:
@@ -140,6 +144,10 @@ A loop in the same process, every 5 seconds. A Postgres advisory lock makes sure
 - Retries writes left `PENDING` by a lost response or a restart, always with their saved key.
 
 Polling is the source of truth; the TMS webhook may drop events.
+
+The whole loop, sketched by hand: poll, handle the chat, write once.
+
+![Hand-drawn sketch of the workflow: the background job (jobs.py) polls the TMS sandbox for NDRs, opens chats, sends one reminder and retries pending writes; handle_message() in conversation.py applies the rules and constraints and saves to Postgres; tms_client.py handles the rate limit, retries and lost responses, and writes to the TMS once with a saved idempotency key](docs/images/Screenshot_2026-12-27-15-01-20-409_com.miui.creation-edit.jpg)
 
 ## 6. Where AI is used in the product
 

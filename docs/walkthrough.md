@@ -2,6 +2,8 @@
 
 For presenting the project (docs/plan.md, Phase 9): a role-play of a wrong reschedule, the trade-offs, what to measure in week 1, and a five-minute demo script that doubles as the backup video.
 
+To explain how the parts fit together, show the two hand-drawn sketches: the [workflow](images/Screenshot_2026-12-27-15-01-20-409_com.miui.creation-edit.jpg) and the [path of one customer message](images/Screenshot_2026-12-27-15-19-20-656_com.miui.creation.jpg).
+
 ## 1. Role-play: a wrong reschedule
 
 Told to Dellivery's operations lead, without jargon. The incident is made up, but every step uses what the system really has.

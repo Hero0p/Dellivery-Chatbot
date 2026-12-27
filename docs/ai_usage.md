@@ -34,6 +34,7 @@ My responsibilities included:
 - Configuring Railway, PostgreSQL and external API credentials.
 - Testing the live application and providing screenshots and reproducible cases when corrections were needed.
 - Making final decisions on scope, architecture, safety and product behaviour.
+- Drawing the system by hand: the [workflow](images/Screenshot_2026-12-27-15-01-20-409_com.miui.creation-edit.jpg) and the [path of one customer message](images/Screenshot_2026-12-27-15-19-20-656_com.miui.creation.jpg). Both sketches are in the README and `ARCHITECTURE.md`.
 
 ## 3. Representative development prompts
 
@@ -102,7 +103,7 @@ Evaluation results and their respective limitations are documented in the README
 | 24 Dec | Railway deployment and initial integration verification. |
 | 25 Dec | Codebase simplification, customer chat and operations console. |
 | 26 Dec | Sandbox resilience, conversation corrections and evaluation hardening. |
-| 27 Dec | Human handover, Gemini Live voice integration, final review and submission documentation. |
+| 27 Dec | Human handover, Gemini Live voice integration, hand-drawn system sketches, final review and submission documentation. |
 
 ## 7. Accountability and final ownership
 

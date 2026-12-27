@@ -54,6 +54,13 @@ Phases 0 to 9 of [docs/plan.md](docs/plan.md) are built, and the voice call from
                                                      review flags, metrics
 ```
 
+The same system, as I sketched it by hand: the workflow on the left, the path of one customer message on the right.
+
+<p>
+  <img src="docs/images/Screenshot_2026-12-27-15-01-20-409_com.miui.creation-edit.jpg" alt="Hand-drawn sketch of the workflow: the background job (jobs.py) polls the TMS sandbox for NDRs, opens chats, sends one reminder and retries pending writes; handle_message() in conversation.py applies the rules and constraints and saves to Postgres; tms_client.py handles the rate limit, retries and lost responses, and writes to the TMS once with a saved idempotency key" width="54%">
+  <img src="docs/images/Screenshot_2026-12-27-15-19-20-656_com.miui.creation.jpg" alt="Hand-drawn sketch of the request path: the customer sends a message to main.py, the service entry point, which opens the database (db.py), hands the message to the conversation handler (conversation.py) and schedules outreach through the proactive jobs (jobs.py), which start proactive chats; the handler saves the conversation and resolves the delivery" width="44%">
+</p>
+
 The rules that never break:
 - **Code decides, the LLM only extracts.** Gemini turns a masked message into JSON. Code validates it, picks the reply from templates and writes to the TMS. Gemini never writes text a customer sees.
 - **No customer data reaches the LLM or the logs.** Phone numbers, addresses, names, UPI ids and chat links are parsed or masked locally first, and an answer to an address question never goes to Gemini at all.
