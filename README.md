@@ -7,7 +7,30 @@ When a cash-on-delivery attempt fails (an NDR, non-delivery report), this agent 
 - **Try it as a customer:** in the console, open **Demo: create a test shipment**, press **Create and open**, then **Open the customer's chat**, on a phone if you like.
 - **Evaluator endpoints:** `POST /api/eval/conversations` with `{"awb", "tms_api_key"}`, then `POST /api/eval/conversations/{id}/messages` with `{"text"}`.
 
-Phases 0 to 9 of [docs/plan.md](docs/plan.md) are built. Of Phase 10, the bonus, a voice call with an AI agent in the browser is built and off by default ([step 19](docs/instructions.md)); calling a phone number is not. Two Phase 9 items need people and are still open: a native Hindi speaker and a native Tamil speaker reading every template ([docs/template_review.md](docs/template_review.md)), and a backup demo video.
+## Test logins
+
+None are needed.
+- **Ops console:** open `/ops` on the live app. There is no login (see Known limits).
+- **Customer chat:** in the console, create a demo shipment and press **Open the customer's chat**. A chat's long random link is all a customer needs.
+- **Voice call:** on a customer chat, press **Talk to our AI agent** and allow the microphone.
+- **Evaluator endpoints:** bring your own TMS sandbox key. Make one with `POST <TMS_BASE_URL>/v1/sandbox/tenants`, create an NDR with `POST /v1/sandbox/ndr`, then start a conversation with its AWB and your key.
+
+## Feature status
+
+Phases 0 to 9 of [docs/plan.md](docs/plan.md) are built, and the voice call from Phase 10, the bonus.
+
+| Feature | Status |
+|---|---|
+| Chat agent in English, Hinglish, Hindi and Tamil, for all five NDR reasons | Live |
+| Write-back to the TMS: re-attempt, address, prepaid, return, opt-out, each exactly once | Live |
+| Background job: poll the feed, open chats, one reminder, then the desk; retry pending writes | Live |
+| Ops console: list and filters, takeover, desk replies and bookings, hand back, review flags, metrics | Live, no login |
+| Brand settings: tone, languages, allowed actions | Live, with two demo brands |
+| Evaluator endpoints | Live (`EVAL_HOOKS_ENABLED=true`) |
+| Voice call with an AI agent in the browser (bonus) | Live (`VOICE_ENABLED=true`); off by default ([step 19](docs/instructions.md)) |
+| Calling a phone number, and sending the chat link by SMS or WhatsApp | Not built |
+| Native Hindi and Tamil speakers reading every template ([docs/template_review.md](docs/template_review.md)) | Open: needs people |
+| Backup demo video | Open |
 
 ## How it works
 
@@ -131,7 +154,23 @@ Deploying to Railway: [docs/instructions.md](docs/instructions.md), step 12. Git
 - **The sandbox, not production.** Every created sandbox NDR has the same customer and brand, and during one afternoon (2026-12-26) the sandbox refused every write. The bot then left bookings pending and the job retried them. Dellivery then moved the sandbox to a new address, where old keys do not work ([docs/tms_notes.md](docs/tms_notes.md)).
 - **Evaluator conversations get no reminders**, as the eval contract does not ask for them. Reminders run only for chats the job opens.
 
+## AI usage log
+
+I built this with Claude Code, Anthropic's coding agent, in VS Code: three sessions and 60 prompts from 22 to 27 Dec 2026. Claude Code wrote nearly all of the code, tests, evals and documents, and ran the checks. I set the rules it had to work inside (`CLAUDE.md`) and the plan, phase by phase (`docs/plan.md`); moved on one phase at a time; made every commit and push; deployed on Railway; used the live app myself; and made the product decisions:
+- answer a rude customer who still names a day instead of ending the chat, and flag it for review;
+- treat the sandbox outage as normal client work: record it, retry later, report it to Dellivery;
+- hand a chat to a person in a few named cases, and keep review flags rare;
+- build the bonus voice call on Gemini Live in the browser, as the one agreed exception to "the LLM never writes customer-facing text";
+- remove the console login, because the submission has no field for a password.
+
+I also corrected the agent: it committed without my permission, it over-built more than once, and it ended a chat it should have kept. Its work was checked by 557 tests with a fake TMS that fails on purpose, by CI on every push, by evals locally and against the live app, by a restart in the middle of chats, a log search and a fresh setup from this README, and by searching every commit for keys and client data. Where each decision came from, and the prompts in order: [docs/ai_usage.md](docs/ai_usage.md).
+
+Gemini is also part of the product: Flash-Lite reads masked messages into JSON, and Gemini Live runs the voice call ([ARCHITECTURE.md](ARCHITECTURE.md), section 6).
+
 ## Documents
+
+- How it is built: the diagrams, the data model and the trade-offs: [ARCHITECTURE.md](ARCHITECTURE.md)
+- How AI was used to build it: [docs/ai_usage.md](docs/ai_usage.md)
 
 - The problem, users, metrics, risks and open questions: [docs/discovery.md](docs/discovery.md)
 - The plan, phase by phase: [docs/plan.md](docs/plan.md)

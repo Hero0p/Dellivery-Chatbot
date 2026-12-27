@@ -51,8 +51,9 @@ scripts/              schema.sql, roles.sql, brands.sql, setup_db.py, enquiry.py
                       scan_logs.py, template_sheet.py
 evals/                sample replay, live replay and our own hard cases
 tests/                pytest and the fake TMS
-docs/                 discovery.md, plan.md, instructions.md, tms_notes.md, walkthrough.md,
+docs/                 discovery.md, plan.md, instructions.md, tms_notes.md, walkthrough.md, ai_usage.md,
                       template_review.md (made by scripts/template_sheet.py)
+ARCHITECTURE.md       diagrams, data model and trade-offs. Update it when any of them change
 .github/workflows/    pytest and the React build on every push
 ```
 
