@@ -14,6 +14,8 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
 
 **Checked again on 2026-12-26** (a Saturday, 15:13 to 15:36 IST): the sandbox failed every write we tried, and every read worked. See "Sandbox write outage" under Reliability. By 17:40 IST the same day writes worked again.
 
+**Checked again on 2026-12-27** (a Sunday): after the outage Dellivery moved the sandbox to a new address, given in the updated problem statement, and keys do not carry over. A key from the old address gets `401 UNAUTHORIZED` on the new one, so make a fresh key there and set both `TMS_BASE_URL` and `TMS_API_KEY`. With two fresh keys we saw the same behaviour as before: `POST /v1/sandbox/tenants` gives `201` with `api_key`, `tenant_id` and `ndr_events`; the feed holds 2,000 NDRs, 50 a page, across the same 10 brands and 10 cities; a sandbox-created NDR is Wakefit in Mumbai; `560001`, `411001`, `625001` and `999999` are not serviceable, while `560034` and `411014` are (Q6). Its docs page is the same, byte for byte.
+
 ## The 10 questions
 
 | # | Question | What the TMS does | What our code must do |
@@ -94,7 +96,7 @@ What the Dellivery TMS sandbox actually does, as we have seen it. The code follo
   - The failed re-attempt did not apply. The shipment stayed `NDR`, with no `next_attempt` and only `DELIVERY_FAILED` in its timeline.
   - The last writes we saw work were on 2026-12-25 (`docs/instructions.md`, section 11).
   - By 17:40 IST the same day it had recovered: a new tenant, a sandbox NDR and a re-attempt on it all worked (`201`, `201`, `200`), and the shipment showed `REATTEMPT_SCHEDULED`. We do not know when between 15:36 and 17:40 it came back.
-  - Every response, failed or not, carries an `x-amz-cf-id` header from CloudFront. It is the id to quote when reporting a failed call to Dellivery.
+  - On the old address every response, failed or not, carried an `x-amz-cf-id` header from CloudFront, the id to quote when reporting a failed call. The new address (2026-12-27) sends no request id header that we saw, so quote the time, the path and the AWB instead.
 
 ## Still open
 

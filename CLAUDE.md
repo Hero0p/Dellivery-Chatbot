@@ -152,7 +152,7 @@ States: `OPENED`, `COLLECTING`, `CONFIRMING`, `WRITING`, `DONE`. Exits: `OPTED_O
 - Display only. No business rules in React.
 - Poll every 2 to 3 seconds. No WebSockets to our server. A voice call uses one, from the browser straight to Gemini Live.
 - Build into static files that FastAPI serves, so there is one URL and no CORS setup.
-- `/ops` needs a login. `/chat/:token` uses a long random token and shows only that conversation.
+- `/ops` has no login, by the user's decision on 2026-12-27: the submission has no place for a password, and the console shows sandbox data only. `/chat/:token` uses a long random token and shows only that conversation.
 
 ## Testing
 

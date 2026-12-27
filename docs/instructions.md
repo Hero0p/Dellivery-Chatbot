@@ -26,7 +26,7 @@ Expected: `python --version` prints `Python 3.12.x`. In VS Code, pick `.venv` as
 
 ## 2. Local settings and a sandbox key
 
-Copy the settings file, then set `TMS_BASE_URL` in `.env` to the sandbox address in the client pack README. Then create your own key, replacing `<TMS_BASE_URL>`.
+Copy the settings file, then set `TMS_BASE_URL` in `.env` to the sandbox address in the problem statement. Then create your own key, replacing `<TMS_BASE_URL>`. The sandbox moved to a new address on 2026-12-27, and a key from the old one gets `401` on the new one: after a move, set the new address and make a new key.
 
 Windows (PowerShell):
 
@@ -85,26 +85,24 @@ Expected: `Tables and role ready. The app logs in as ndr_app.` Running it again 
 pytest -q
 ```
 
-Expected: `564 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
+Expected: `557 passed, 1 warning`. The warning is Starlette's `StarletteDeprecationWarning` saying its test client wants `httpx2` instead of `httpx`. It is known and harmless for now.
 
-Without `TEST_DATABASE_URL` you get `348 passed, 216 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
+Without `TEST_DATABASE_URL` you get `340 passed, 217 skipped`. The skipped tests need a Postgres server where they may create and drop a database called `ndr_test`.
 
-Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` and the sample replay in `tests/test_evals.py` are skipped too: `342 passed, 217 skipped` with no database, and `557 passed, 2 skipped` with one.
+Without the client data pack in `client/`, as in a fresh clone, `tests/test_samples.py` and the sample replay in `tests/test_evals.py` are skipped too: `334 passed, 218 skipped` with no database, and `550 passed, 2 skipped` with one.
 
 No test calls the real TMS or Gemini. They use the fake TMS in `tests/fake_tms.py` and the fake Gemini in `tests/conftest.py`, and any other call fails the test.
 
 ## 5. Build the React app and run everything on one URL
 
-The app needs six settings in `.env`:
+The app needs four settings in `.env`:
 
 | Setting | Value |
 |---|---|
 | `DATABASE_URL`, `KEY_ENCRYPTION_SECRET`, `TMS_BASE_URL` | as in steps 2 and 3 |
 | `OPS_CONTACT` | the contact shown to a customer when a chat is closed for abuse or a return is already final |
-| `OPS_PASSWORD` | the ops console password: at least 12 characters, and not `change-me` |
-| `SESSION_SECRET` | signs the console's login cookie: the output of `python -c "import secrets; print(secrets.token_urlsafe(32))"` |
 
-Without one, it stops at startup with `RuntimeError: Missing settings: ...`, naming each one that is missing. A short or example `OPS_PASSWORD`, or a `SESSION_SECRET` under 32 characters, also stops it, with a message saying which. Changing `SESSION_SECRET` logs everyone out of the console.
+Without one, it stops at startup with `RuntimeError: Missing settings: ...`, naming each one that is missing.
 
 ```bash
 cd frontend
@@ -116,7 +114,7 @@ uvicorn src.main:app --reload
 
 Expected:
 - http://127.0.0.1:8000/health shows `{"status":"ok"}`.
-- http://127.0.0.1:8000/ and `/ops` show the ops console login (step 10). A conversation's `/chat/<token>` link shows the customer's chat (step 11), and `/chat/anything` says "This chat link is not valid."
+- http://127.0.0.1:8000/ and `/ops` show the ops console (step 10). A conversation's `/chat/<token>` link shows the customer's chat (step 11), and `/chat/anything` says "This chat link is not valid."
 - http://127.0.0.1:8000/api/anything returns `404`.
 
 Without the build, `/health` still works and the pages return `404`. The log shows `Started. Eval hooks are off. Polling is off, because TMS_API_KEY is not set` (or `on`), then `This process runs the background jobs.` Every log line, uvicorn's too, goes through the masking filter, so long numbers show as `<number>`, even the client's port, and chat links as `/chat/<token>`.
@@ -238,7 +236,7 @@ If two copies of the app share one database, only one runs the loop: the other l
 
 ## 10. Use the ops console
 
-Open http://127.0.0.1:8000/ops (or `/ops` on the live app) and log in with `OPS_PASSWORD`. The login lasts 12 hours, in a cookie the page cannot read and the browser sends only to this site, over HTTPS (browsers allow plain `http://` for `localhost` and `127.0.0.1`).
+Open http://127.0.0.1:8000/ops (or `/ops` on the live app). There is no login: the submission has no place for a password, so anyone with the link can use the console. That is acceptable only because it shows sandbox shipments and test chats.
 
 **The list.** Metrics on top, then filters for status, reason, brand, city and language, then the conversations. "Needs human" comes first: chats the bot handed over that nobody has taken yet. The customer asked for a person, Gemini read a problem only a person can sort out, the customer asked for something their brand does not let the bot do (step 14), a TMS write was refused, or there was no reply after the reminder. "Needs review" comes next, with a **Review** badge: chats the bot flagged for a person to read while it carries on (below). The page refreshes every 2.5 seconds.
 
@@ -335,7 +333,7 @@ Live deployment: https://customer-chatbot-minimizing-rto-production.up.railway.a
 
    Expected: `Tables and role ready. The app logs in as ndr_app.` It is safe to run again and adds any new column, such as `taken_over_at`, and the brand settings in `scripts/brands.sql`. Run it again before you push a change to `scripts/schema.sql` or `scripts/brands.sql`, or the new code fails or the brands keep their old settings.
 
-3. In the app service's Variables, set these before you push. Without the first six the app stops at startup and the deploy fails its `/health` check.
+3. In the app service's Variables, set these before you push. Without the first four the app stops at startup and the deploy fails its `/health` check.
 
    | Variable | Value |
    |---|---|
@@ -343,18 +341,18 @@ Live deployment: https://customer-chatbot-minimizing-rto-production.up.railway.a
    | `KEY_ENCRYPTION_SECRET` | A new long random string, as in section 3. Keep it: if it changes, the TMS keys already stored cannot be read |
    | `TMS_BASE_URL` | The sandbox address, as in `.env` |
    | `OPS_CONTACT` | The contact shown to customers, e.g. an email |
-   | `OPS_PASSWORD` | At least 12 characters, not `change-me` |
-   | `SESSION_SECRET` | The output of `python -c "import secrets; print(secrets.token_urlsafe(32))"`, a different one from `KEY_ENCRYPTION_SECRET` |
    | `EVAL_HOOKS_ENABLED` | `true`, so the evaluators can call `/api/eval/*` |
    | `TMS_API_KEY` | Your own sandbox key, for the background job. Without it the app runs but does not poll |
    | `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional. Without them the app runs on the keyword fallback |
    | `REMINDER_AFTER_MINUTES`, `QUIET_HOURS`, `MAX_ACTIVE_CONVERSATIONS` | Optional: `60`, `21:00-08:00` and `20` by default. `1` minute is handy for a demo |
 
+   When the sandbox moves, as it did on 2026-12-27, set `TMS_BASE_URL` to the new address and `TMS_API_KEY` to a key made there, then redeploy. The job stores the new key's feed as for any new key. A write still pending on an old key gets `401` once and shows as refused in the console; on 2026-12-27 the live app had none pending.
+
 4. Push. Expected: the build log shows the `npm run build` step and then the `pip install` step. The deploy log shows `Started. Eval hooks are on. Polling is on.` and `This process runs the background jobs.`, and the deploy passes `/health`. `https://<your-app>/health` returns `{"status":"ok"}`, also from a phone. On a new key, `Poll: ... new NDRs` lines follow for about 2.5 minutes while it stores the feed. No conversations start for those.
 5. Check it:
    - `python -m scripts.eval_smoke https://customer-chatbot-minimizing-rto-production.up.railway.app` prints `7 of 7 cases passed.`
    - Make a new NDR on your key (section 8). Within about a minute the log says `Started 1 conversations`.
-   - `https://<your-app>/ops` shows the login on a laptop and a phone. Log in, open a conversation, take it over, and send a message as the customer through the eval endpoint (section 8): it gets no reply. Then hand it back.
+   - `https://<your-app>/ops` shows the console on a laptop and a phone. Open a conversation, take it over, and send a message as the customer through the eval endpoint (section 8): it gets no reply. Then hand it back.
    - Create a demo shipment in each language (section 11) and finish it on a phone with the buttons. Each ends with the delivery booked, and the console shows the same chat.
 
 ## 13. Run the evals
@@ -439,7 +437,7 @@ Expected: `0 hits` for each file. It prints only where a hit is and what kind, n
 
 ## 17. Tests on GitHub, and the template review
 
-`.github/workflows/tests.yml` runs on every push and pull request: `pytest -q` against a throwaway Postgres 17, and the React build. It needs no secrets. Expected: both jobs green, with the two sample tests skipped because the data pack is not in the repo. The same run on a clean copy of the repo, on 2026-12-26, locally: `447 passed, 2 skipped`.
+`.github/workflows/tests.yml` runs on every push and pull request: `pytest -q` against a throwaway Postgres 17, and the React build. It needs no secrets. Expected: both jobs green, with the two sample tests skipped because the data pack is not in the repo. The same run on a clean copy of the repo, on 2026-12-27, locally: `550 passed, 2 skipped`.
 
 `docs/template_review.md` lists every template in all four languages, for a native Hindi speaker and a native Tamil speaker to read and sign off. After any change to `src/templates/`, run:
 

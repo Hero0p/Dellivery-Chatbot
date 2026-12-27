@@ -3,7 +3,7 @@
 When a cash-on-delivery attempt fails (an NDR, non-delivery report), this agent messages the customer on chat in their language: English, Hinglish, Hindi or Tamil. It agrees a fix with them: a new delivery slot, a corrected address, paying online, or a return. Then it writes that outcome back to Dellivery's transport system (TMS) exactly once. The NDR desk sees every conversation in an ops console and can take any of them over.
 
 - **Live:** https://customer-chatbot-minimizing-rto-production.up.railway.app (health check at `/health`)
-- **Ops console:** `/ops` on the live app. The password is in the submission form, not in this repository.
+- **Ops console:** `/ops` on the live app. It has no login, because the submission has no place for a password, and it shows sandbox data only.
 - **Try it as a customer:** in the console, open **Demo: create a test shipment**, press **Create and open**, then **Open the customer's chat**, on a phone if you like.
 - **Evaluator endpoints:** `POST /api/eval/conversations` with `{"awb", "tms_api_key"}`, then `POST /api/eval/conversations/{id}/messages` with `{"text"}`.
 
@@ -92,7 +92,7 @@ You need Python 3.12, Node 22, PostgreSQL 17, and the TMS sandbox address from t
    pip install -r requirements.txt
    cp .env.example .env
    ```
-2. In `.env`, set `TMS_BASE_URL` to the sandbox address. Make your own sandbox key and put its `api_key` in `.env` as `TMS_API_KEY`:
+2. In `.env`, set `TMS_BASE_URL` to the sandbox address in the problem statement. Make your own sandbox key there (a key from another sandbox address does not work) and put its `api_key` in `.env` as `TMS_API_KEY`:
    ```bash
    curl -X POST "<TMS_BASE_URL>/v1/sandbox/tenants" -H "Content-Type: application/json" -d '{"name":"ndr-agent-dev"}'
    ```
@@ -100,8 +100,8 @@ You need Python 3.12, Node 22, PostgreSQL 17, and the TMS sandbox address from t
    - `OWNER_DATABASE_URL`: `postgresql://postgres:<postgres password>@localhost:5432/dellivery_ndr`
    - `DATABASE_URL`: `postgresql://ndr_app:<a new password>@localhost:5432/dellivery_ndr`
    - `TEST_DATABASE_URL`: `postgresql://postgres:<postgres password>@localhost:5432/postgres`
-   - `KEY_ENCRYPTION_SECRET` and `SESSION_SECRET`: each the output of `python -c "import secrets; print(secrets.token_urlsafe(32))"`
-   - `OPS_PASSWORD`: at least 12 characters. `OPS_CONTACT`: the contact shown to customers. `EVAL_HOOKS_ENABLED=true` to turn on `/api/eval/*`.
+   - `KEY_ENCRYPTION_SECRET`: the output of `python -c "import secrets; print(secrets.token_urlsafe(32))"`
+   - `OPS_CONTACT`: the contact shown to customers. `EVAL_HOOKS_ENABLED=true` to turn on `/api/eval/*`.
    - `GEMINI_API_KEY` and `GEMINI_MODEL` are optional. Without them the app runs on its local rules and keyword fallback.
 
    Then create the tables, the limited `ndr_app` role and the brand settings:
@@ -115,7 +115,7 @@ You need Python 3.12, Node 22, PostgreSQL 17, and the TMS sandbox address from t
    (cd frontend && npm ci && npm run build)
    uvicorn src.main:app
    ```
-   Open http://127.0.0.1:8000/ops, log in with `OPS_PASSWORD`, and use the demo panel as above. The background job starts with the app: on a new key it first stores the 2,000-NDR feed, which takes about 2.5 minutes.
+   Open http://127.0.0.1:8000/ops and use the demo panel as above. The background job starts with the app: on a new key it first stores the 2,000-NDR feed, which takes about 2.5 minutes.
 6. Evals: `python -m evals.run_samples` (add `--gemini` to use Gemini), and `python -m evals.run_live <url>` against a deployed app.
 
 Deploying to Railway: [docs/instructions.md](docs/instructions.md), step 12. GitHub Actions runs `pytest` and the React build on every push ([.github/workflows/tests.yml](.github/workflows/tests.yml)).
@@ -125,9 +125,10 @@ Deploying to Railway: [docs/instructions.md](docs/instructions.md), step 12. Git
 - **Web chat, not WhatsApp.** The customer's link would be sent by SMS or WhatsApp; that sending is not built. Proactive messages and reminders are stored and shown in the chat and the console.
 - **One process.** The background job and the per-chat locks live in one container with one replica. A second copy would not double-book, because the idempotency keys are in Postgres, but only one copy runs the job.
 - **Local address parsing.** Addresses are read by rules, not by Gemini, to keep them away from the LLM. Unusual layouts make the bot ask for each part in turn.
+- **No login on the console.** Anyone with the link can read the chats, take one over and book through the desk. That is acceptable only because every shipment is a sandbox one; a real deployment needs the client's single sign-on in front of `/ops`.
 - **Templates are not yet checked by native speakers** of Hindi and Tamil.
 - **Brand settings are demo values.** The real ones must come from Dellivery and each brand.
-- **The sandbox, not production.** Every created sandbox NDR has the same customer and brand, and during one afternoon (2026-12-26) the sandbox refused every write. The bot then left bookings pending and the job retried them ([docs/tms_notes.md](docs/tms_notes.md)).
+- **The sandbox, not production.** Every created sandbox NDR has the same customer and brand, and during one afternoon (2026-12-26) the sandbox refused every write. The bot then left bookings pending and the job retried them. Dellivery then moved the sandbox to a new address, where old keys do not work ([docs/tms_notes.md](docs/tms_notes.md)).
 - **Evaluator conversations get no reminders**, as the eval contract does not ask for them. Reminders run only for chats the job opens.
 
 ## Documents

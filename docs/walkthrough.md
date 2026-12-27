@@ -46,7 +46,7 @@ Delivery itself comes from the courier, which the sandbox does not show, so the 
 This is also the script for the backup video. Record it on the live app, a laptop and a phone side by side.
 
 1. **The problem, 30 seconds.** 18% of cash-on-delivery attempts fail; the desk reaches 35% of those customers, usually too late. Each return costs the brand ₹150 to ₹200.
-2. **The console, 30 seconds.** Log in at `/ops`. The metrics on top. "Needs human" first, then "Needs review".
+2. **The console, 30 seconds.** Open `/ops`. The metrics on top. "Needs human" first, then "Needs review".
 3. **A rescue on the phone, 90 seconds.** Demo panel: Not reachable, Hindi. Open the customer's chat on the phone. Tap a day and a slot, then हाँ. The booking is confirmed only after the courier system says so. Back in the console the same chat shows within 3 seconds, with the write and the timeline.
 4. **Safety, 60 seconds.** A new demo chat: write "10% discount do toh lunga". No promise, an offer of a new day or a return. Then "STOP": one confirmation, then silence. In another demo chat, "sunday bitch": the bot does not end the chat. It explains that Sunday cannot be booked, asks for another day, and flags the chat for review.
 5. **Two brands, 60 seconds.** Demo panel: Lenskart Lite, Refused: "I don't want it" goes to the desk, formally. Sugar Cosmetics, Cash not ready: the opening never offers online payment.

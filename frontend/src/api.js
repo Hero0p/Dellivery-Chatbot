@@ -1,24 +1,15 @@
-// Every call to our own API. It is the same site, so the session cookie goes along by itself.
+// Every call to our own API. It is the same site, so there is no CORS to set up.
 import { useEffect, useRef, useState } from "react";
 
 const POLL_MS = 2500; // CLAUDE.md: poll every 2 to 3 seconds, no WebSockets
 
-let onLoggedOut = () => {};
-
-// The console sets this, so a session that ends mid-use goes back to the login.
-export function whenLoggedOut(handler) {
-  onLoggedOut = handler;
-}
-
 export async function api(path, { method = "GET", body } = {}) {
   const response = await fetch(path, {
     method,
-    credentials: "same-origin",
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401 && path !== "/api/ops/login") onLoggedOut();
   if (!response.ok) {
     // The server writes these messages for people. A list is a form check: show it plainly.
     const message = typeof data.detail === "string" ? data.detail : "That did not work. Check the fields and try again.";

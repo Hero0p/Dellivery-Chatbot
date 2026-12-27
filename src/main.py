@@ -1,23 +1,19 @@
 """FastAPI app: chat, ops and eval routes; serves the built React app.
-Starts the background jobs (jobs.py) with the app. The ops console needs a login: one shared
-password, kept as a signed cookie."""
+Starts the background jobs (jobs.py) with the app. The ops console has no login: the submission
+has no place for a password, and the console shows sandbox data only."""
 
 # ==========================================
 # 1. SETUP
 # ==========================================
-import hashlib
-import hmac
 import logging
 import os
-import re
-import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
@@ -27,9 +23,7 @@ from src import conversation, db, extract, jobs, safety, voice
 ROOT = Path(__file__).resolve().parent.parent
 # Built by `npm run build` in frontend/. The Dockerfile copies it to the same place.
 FRONTEND_DIST = ROOT / "frontend" / "dist"
-REQUIRED_SETTINGS = (
-    "DATABASE_URL", "KEY_ENCRYPTION_SECRET", "TMS_BASE_URL", "OPS_CONTACT", "OPS_PASSWORD", "SESSION_SECRET",
-)
+REQUIRED_SETTINGS = ("DATABASE_URL", "KEY_ENCRYPTION_SECRET", "TMS_BASE_URL", "OPS_CONTACT")
 
 log = logging.getLogger(__name__)
 
@@ -41,23 +35,10 @@ def start_app() -> None:
     missing = [name for name in REQUIRED_SETTINGS if not os.environ.get(name)]
     if missing:
         raise RuntimeError(f"Missing settings: {', '.join(missing)}. Set them in .env or the Railway variables (see .env.example).")
-    check_ops_settings()
     jobs.settings()  # a bad REMINDER_AFTER_MINUTES, QUIET_HOURS or MAX_ACTIVE_CONVERSATIONS stops startup here
     db.open_pool()
     log.info("Started. Eval hooks are %s. Polling is %s.", "on" if eval_hooks_enabled() else "off",
              "on" if os.environ.get("TMS_API_KEY") else "off, because TMS_API_KEY is not set")
-
-
-def check_ops_settings() -> None:
-    """The console shows customers' phone numbers and addresses, so a weak login stops startup."""
-    password = os.environ["OPS_PASSWORD"]
-    if password == "change-me" or len(password) < 12:
-        raise RuntimeError("OPS_PASSWORD is the example value or shorter than 12 characters. Choose a long one (see .env.example).")
-    if len(os.environ["SESSION_SECRET"]) < 32:
-        raise RuntimeError(
-            "SESSION_SECRET must be at least 32 characters. Make one with: "
-            'python -c "import secrets; print(secrets.token_urlsafe(32))"'
-        )
 
 
 def setup_logging() -> None:
@@ -142,78 +123,9 @@ def eval_message(conversation_id: int, body: MessageBody) -> dict[str, Any]:
 
 
 # ==========================================
-# 4. OPS CONSOLE: LOGIN
+# 4. OPS CONSOLE: CONVERSATIONS, TAKEOVER AND METRICS
 # ==========================================
-SESSION_COOKIE = "ops_session"
-SESSION_SECONDS = 12 * 3600  # one working day
-
-
-class LoginBody(BaseModel):
-    password: str = Field(min_length=1, max_length=200)
-
-
-def clock() -> float:
-    return time.time()
-
-
-def session_signature(expires: int) -> str:
-    """The cookie is "expires.signature", signed with SESSION_SECRET. A new secret ends every session."""
-    return hmac.new(os.environ.get("SESSION_SECRET", "").encode(), str(expires).encode(), hashlib.sha256).hexdigest()
-
-
-def new_session(now: float) -> str:
-    expires = int(now) + SESSION_SECONDS
-    return f"{expires}.{session_signature(expires)}"
-
-
-def session_is_valid(cookie: str | None, now: float) -> bool:
-    if not cookie or not os.environ.get("SESSION_SECRET"):
-        return False
-    expires, _, signature = cookie.partition(".")
-    if not re.fullmatch(r"[0-9]{1,12}", expires) or int(expires) <= now:
-        return False
-    return hmac.compare_digest(signature, session_signature(int(expires)))
-
-
-def password_matches(password: str) -> bool:
-    expected = os.environ.get("OPS_PASSWORD", "")
-    return bool(expected) and hmac.compare_digest(password.encode(), expected.encode())
-
-
-def require_ops(request: Request) -> None:
-    if not session_is_valid(request.cookies.get(SESSION_COOKIE), clock()):
-        raise HTTPException(status_code=401, detail="Log in to the ops console.")
-
-
-@app.post("/api/ops/login")
-def ops_login(body: LoginBody, response: Response) -> dict[str, bool]:
-    if not password_matches(body.password):
-        log.warning("Ops console: wrong password")
-        raise HTTPException(status_code=401, detail="Wrong password.")
-    # HttpOnly: page scripts cannot read it. Secure: sent over HTTPS only (browsers allow localhost).
-    # SameSite=Strict: another site cannot make the browser send it, which also stops cross-site posts.
-    response.set_cookie(
-        SESSION_COOKIE, new_session(clock()), max_age=SESSION_SECONDS, httponly=True, secure=True, samesite="strict"
-    )
-    return {"ok": True}
-
-
-@app.post("/api/ops/logout")
-def ops_logout(response: Response) -> dict[str, bool]:
-    response.delete_cookie(SESSION_COOKIE, httponly=True, secure=True, samesite="strict")
-    return {"ok": True}
-
-
-@app.get("/api/ops/session")
-def ops_session(request: Request) -> dict[str, bool]:
-    """200 when logged in, 401 when not. The console asks this before it shows anything."""
-    require_ops(request)
-    return {"ok": True}
-
-
-# ==========================================
-# 5. OPS CONSOLE: CONVERSATIONS, TAKEOVER AND METRICS
-# ==========================================
+# No login: anyone with the link may use it. It shows only sandbox shipments and test chats.
 Status = Literal[
     "needs_human", "needs_review", "taken_over", "OPENED", "COLLECTING", "CONFIRMING", "WRITING", "DONE", "OPTED_OUT", "CLOSED", "HUMAN"
 ]
@@ -276,7 +188,6 @@ def desk_reply(answer: conversation.DeskAnswer) -> dict[str, Any]:
 
 @app.get("/api/ops/conversations")
 def ops_conversations(
-    request: Request,
     status: Status | None = None,
     reason: str | None = Query(default=None, max_length=64),
     brand: str | None = Query(default=None, max_length=64),
@@ -284,14 +195,12 @@ def ops_conversations(
     language: str | None = Query(default=None, max_length=16),
 ) -> dict[str, Any]:
     """The list, "needs human" first, with the values each filter can take."""
-    require_ops(request)
     filters = {"status": status, "reason": reason, "brand": brand, "city": city, "language": language}
     return {**db.console_list(filters), "options": db.console_filter_options(), "demo_brands": db.configured_brands()}
 
 
 @app.get("/api/ops/conversations/{conversation_id}")
-def ops_conversation(request: Request, conversation_id: int) -> dict[str, Any]:
-    require_ops(request)
+def ops_conversation(conversation_id: int) -> dict[str, Any]:
     view = conversation.desk_view(conversation_id)
     if view is None:
         raise HTTPException(status_code=404, detail="No such conversation.")
@@ -299,43 +208,37 @@ def ops_conversation(request: Request, conversation_id: int) -> dict[str, Any]:
 
 
 @app.post("/api/ops/conversations/{conversation_id}/takeover")
-def ops_take_over(request: Request, conversation_id: int) -> dict[str, Any]:
-    require_ops(request)
+def ops_take_over(conversation_id: int) -> dict[str, Any]:
     return desk_reply(conversation.take_over(conversation_id))
 
 
 @app.post("/api/ops/conversations/{conversation_id}/messages")
-def ops_message(request: Request, conversation_id: int, body: DeskMessageBody) -> dict[str, Any]:
-    require_ops(request)
+def ops_message(conversation_id: int, body: DeskMessageBody) -> dict[str, Any]:
     return desk_reply(conversation.desk_message(conversation_id, body.text))
 
 
 @app.post("/api/ops/conversations/{conversation_id}/book")
-def ops_book(request: Request, conversation_id: int, body: DeskBookingBody) -> dict[str, Any]:
+def ops_book(conversation_id: int, body: DeskBookingBody) -> dict[str, Any]:
     """A booking by the desk, through the same safe write as the bot's."""
-    require_ops(request)
     details = body.model_dump(exclude={"action"}, exclude_none=True)
     return desk_reply(conversation.desk_booking(conversation_id, body.action, details))
 
 
 @app.post("/api/ops/conversations/{conversation_id}/handback")
-def ops_hand_back(request: Request, conversation_id: int) -> dict[str, Any]:
-    require_ops(request)
+def ops_hand_back(conversation_id: int) -> dict[str, Any]:
     return desk_reply(conversation.hand_back(conversation_id))
 
 
 @app.post("/api/ops/conversations/{conversation_id}/reviewed")
-def ops_reviewed(request: Request, conversation_id: int) -> dict[str, Any]:
+def ops_reviewed(conversation_id: int) -> dict[str, Any]:
     """The desk has read a chat the bot flagged for review."""
-    require_ops(request)
     return desk_reply(conversation.mark_reviewed(conversation_id))
 
 
 @app.post("/api/ops/demo")
-def ops_demo(request: Request, body: DemoBody) -> dict[str, Any]:
+def ops_demo(body: DemoBody) -> dict[str, Any]:
     """Demo: a test shipment on a fresh sandbox tenant, opened as a chat. Its page in the console
     shows the customer's chat link."""
-    require_ops(request)
     started = conversation.start_demo(body.reason, body.language, body.brand)
     if started["error"] == "NO_SHIPMENT":
         raise HTTPException(
@@ -348,10 +251,9 @@ def ops_demo(request: Request, body: DemoBody) -> dict[str, Any]:
 
 
 @app.get("/api/ops/metrics")
-def ops_metrics(request: Request) -> dict[str, Any]:
+def ops_metrics() -> dict[str, Any]:
     """The metrics as docs/plan.md defines them. A rescue is labelled "booked": the sandbox cannot
     show whether the parcel was then delivered."""
-    require_ops(request)
     counts = db.console_metrics()
     contacted, booked = counts["contacted"], counts["booked"]
     cost = float(counts["llm_cost_usd"])
@@ -370,7 +272,7 @@ def ops_metrics(request: Request) -> dict[str, Any]:
 
 
 # ==========================================
-# 6. THE CUSTOMER'S CHAT
+# 5. THE CUSTOMER'S CHAT
 # ==========================================
 # Open to anyone with the link. The token is long and random, and opens only its own conversation.
 def chat_conversation(token: str) -> int:
@@ -396,7 +298,7 @@ def chat_message(token: str, body: MessageBody) -> dict[str, Any]:
 
 
 # ==========================================
-# 7. THE CUSTOMER'S VOICE CALL (only with VOICE_ENABLED=true)
+# 6. THE CUSTOMER'S VOICE CALL (only with VOICE_ENABLED=true)
 # ==========================================
 class VoiceLineBody(BaseModel):
     sender: Literal["customer", "bot"]
@@ -443,7 +345,7 @@ def voice_end(token: str) -> dict[str, bool]:
 
 
 # ==========================================
-# 8. REACT APP
+# 7. REACT APP
 # ==========================================
 # Registered last, so every API route above wins over this catch-all.
 @app.get("/{path:path}", include_in_schema=False)

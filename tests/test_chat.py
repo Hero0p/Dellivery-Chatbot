@@ -20,10 +20,8 @@ LANGUAGES = ("en", "hinglish", "hi", "ta")
 
 @pytest.fixture
 def app(monkeypatch: pytest.MonkeyPatch, clean_db: str, fake: dict[str, Any]) -> TestClient:
-    """The app, with an empty database, the fake TMS and the clock at NOW. Not logged in to the console."""
+    """The app, with an empty database, the fake TMS and the clock at NOW."""
     monkeypatch.setattr(conversation, "utc_now", lambda: NOW)
-    monkeypatch.setenv("OPS_PASSWORD", "a-long-test-password")
-    monkeypatch.setenv("SESSION_SECRET", "s" * 40)
     return TestClient(main.app, base_url="https://testserver")
 
 
@@ -158,8 +156,6 @@ def test_no_buttons_after_a_stop_or_a_takeover(app: TestClient, fake: dict[str, 
 # 4. THE CONSOLE'S DEMO BUTTON
 # ==========================================
 def test_the_demo_button_opens_a_chat_on_a_fresh_sandbox_tenant(app: TestClient, fake: dict[str, Any]) -> None:
-    assert app.post("/api/ops/demo", json={"reason": "COD_NOT_READY", "language": "hi"}).status_code == 401
-    app.post("/api/ops/login", json={"password": "a-long-test-password"})
     assert app.post("/api/ops/demo", json={"reason": "LOST", "language": "hi"}).status_code == 422
 
     started = app.post("/api/ops/demo", json={"reason": "COD_NOT_READY", "language": "hi"})
@@ -173,7 +169,6 @@ def test_the_demo_button_opens_a_chat_on_a_fresh_sandbox_tenant(app: TestClient,
 
 
 def test_the_demo_button_says_so_when_the_sandbox_is_down(app: TestClient, fake: dict[str, Any]) -> None:
-    app.post("/api/ops/login", json={"password": "a-long-test-password"})
     fake["plan"] = ["500"] * 10
     response = app.post("/api/ops/demo", json={"reason": "CUSTOMER_NOT_REACHABLE", "language": "en"})
     assert response.status_code == 502 and "sandbox" in response.json()["detail"]
@@ -191,7 +186,6 @@ def test_the_demo_button_shows_a_brand_with_its_own_settings_on_an_ndr_from_the_
     for ndr in feed:
         ndr["brand"] = fake["shipments"][ndr["awb"]]["brand"] = "Cash Co"
     db.save_shipments(db.save_tenant("our-own-key"), feed)
-    app.post("/api/ops/login", json={"password": "a-long-test-password"})
     assert app.get("/api/ops/conversations").json()["demo_brands"] == ["Cash Co"]
 
     body = {"reason": "COD_NOT_READY", "language": "hi", "brand": "Cash Co"}

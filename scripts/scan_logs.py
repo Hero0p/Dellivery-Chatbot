@@ -6,8 +6,8 @@ Reads the log files named, or standard input, such as logs downloaded from Railw
 - phone numbers: 10 digits starting with 6 to 9, with or without +91 or 0 in front;
 - addresses: a 6-digit pincode, or a house, flat or street word next to a number;
 - customer text in Hindi or Tamil script: the app never logs a message, so any is a leak;
-- keys: the values of TMS_API_KEY, GEMINI_API_KEY, KEY_ENCRYPTION_SECRET, OPS_PASSWORD and
-  SESSION_SECRET in .env, plus any given with --secret-file (one per line, such as sandbox keys).
+- keys: the values of TMS_API_KEY, GEMINI_API_KEY and KEY_ENCRYPTION_SECRET in .env, plus any
+  given with --secret-file (one per line, such as sandbox keys).
 
 Prints where each hit is and what kind it is, never the text itself, so the output is safe to share.
 Exits 1 if anything is found. Run from the project root:
@@ -26,7 +26,7 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parent.parent
-SECRET_SETTINGS = ("TMS_API_KEY", "GEMINI_API_KEY", "KEY_ENCRYPTION_SECRET", "OPS_PASSWORD", "SESSION_SECRET")
+SECRET_SETTINGS = ("TMS_API_KEY", "GEMINI_API_KEY", "KEY_ENCRYPTION_SECRET")
 PATTERNS = {
     "phone number": re.compile(r"(?<![\w.])(?:\+?91[\s-]?|0)?[6-9]\d{9}(?![\w.])"),
     "pincode": re.compile(r"(?<![\w.:-])[1-9]\d{5}(?![\w.:-])"),

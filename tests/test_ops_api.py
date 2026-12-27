@@ -1,4 +1,4 @@
-"""The ops console API: login, the list, one conversation, takeover, desk replies and bookings,
+"""The ops console API with no login: the list, one conversation, takeover, desk replies and bookings,
 hand back, and the metrics. Against the fake TMS and the test database."""
 
 # ==========================================
@@ -15,22 +15,18 @@ from tests import fake_tms
 
 NOW = datetime(2026, 12, 22, 4, 30, tzinfo=timezone.utc)  # Tuesday 10:00 IST, the fake TMS's today
 KEY = "secret-ops-test-key-123"
-PASSWORD = "a-long-test-password"
 
 
 @pytest.fixture
 def ops(monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    """A client for the console, not logged in. https, because the session cookie is Secure."""
-    monkeypatch.setenv("OPS_PASSWORD", PASSWORD)
-    monkeypatch.setenv("SESSION_SECRET", "s" * 40)
+    """A client for the console, with the clock at NOW."""
     monkeypatch.setattr(conversation, "utc_now", lambda: NOW)
     return TestClient(main.app, base_url="https://testserver")
 
 
 @pytest.fixture
 def desk(ops: TestClient, clean_db: str, fake: dict[str, Any]) -> TestClient:
-    """A logged-in console, with an empty database and the fake TMS."""
-    assert ops.post("/api/ops/login", json={"password": PASSWORD}).status_code == 200
+    """The console, with an empty database and the fake TMS."""
     return ops
 
 
@@ -65,48 +61,16 @@ def posts(fake: dict[str, Any]) -> list[str]:
 
 
 # ==========================================
-# 2. LOGIN
+# 2. NO LOGIN
 # ==========================================
-def test_nothing_without_a_login(ops: TestClient) -> None:
-    for path in ("/api/ops/session", "/api/ops/conversations", "/api/ops/conversations/1", "/api/ops/metrics"):
-        assert ops.get(path).status_code == 401
-    for action in ("takeover", "handback"):
-        assert ops.post(f"/api/ops/conversations/1/{action}").status_code == 401
-    assert ops.post("/api/ops/conversations/1/messages", json={"text": "Hello"}).status_code == 401
-    assert ops.post("/api/ops/conversations/1/book", json={"action": "rto"}).status_code == 401
-
-
-def test_the_right_password_gives_a_secure_session_cookie(ops: TestClient) -> None:
-    assert ops.post("/api/ops/login", json={"password": "wrong"}).status_code == 401
-    response = ops.post("/api/ops/login", json={"password": PASSWORD})
-
-    assert response.status_code == 200
-    cookie = response.headers["set-cookie"].lower()
-    assert cookie.startswith("ops_session=") and "httponly" in cookie and "secure" in cookie and "samesite=strict" in cookie
-    assert PASSWORD not in response.headers["set-cookie"]
-    assert ops.get("/api/ops/session").status_code == 200
-
-
-def test_a_forged_or_expired_session_is_refused(ops: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    ops.cookies.set("ops_session", "9999999999.0123456789abcdef", domain="testserver")
-    assert ops.get("/api/ops/session").status_code == 401
-
-    ops.cookies.clear()
-    ops.post("/api/ops/login", json={"password": PASSWORD})
-    later = main.clock() + main.SESSION_SECONDS + 1
-    monkeypatch.setattr(main, "clock", lambda: later)
-    assert ops.get("/api/ops/session").status_code == 401
-
-
-def test_logout_ends_the_session(ops: TestClient) -> None:
-    ops.post("/api/ops/login", json={"password": PASSWORD})
-    assert ops.post("/api/ops/logout").status_code == 200
-    assert ops.get("/api/ops/session").status_code == 401
-
-
-def test_a_wrong_password_is_not_echoed_or_logged(ops: TestClient, caplog: pytest.LogCaptureFixture) -> None:
-    response = ops.post("/api/ops/login", json={"password": "my-secret-guess"})
-    assert "my-secret-guess" not in response.text and "my-secret-guess" not in caplog.text
+def test_the_console_answers_without_a_login(desk: TestClient, fake: dict[str, Any]) -> None:
+    """The submission has no place for a password, so the console is open to anyone with the link."""
+    conversation_id, _ = open_chat(fake)
+    assert desk.get("/api/ops/conversations").status_code == 200
+    assert desk.get(f"/api/ops/conversations/{conversation_id}").status_code == 200
+    assert desk.get("/api/ops/metrics").status_code == 200
+    take_over(desk, conversation_id)
+    assert desk.get("/api/ops/session").status_code == 404  # the login's routes are gone
 
 
 # ==========================================
@@ -474,20 +438,3 @@ def test_metrics_with_nothing_yet(desk: TestClient) -> None:
     assert metrics["contacted"] == 0 and metrics["booked_pct"] is None and metrics["median_resolve_seconds"] is None
     assert metrics["cost_per_booking_usd"] is None and metrics["llm_cost_usd"] == 0
 
-
-# ==========================================
-# 9. STARTUP REFUSES A WEAK LOGIN
-# ==========================================
-@pytest.mark.parametrize(
-    "password, secret, problem",
-    [
-        ("change-me", "s" * 40, "OPS_PASSWORD"),
-        ("short", "s" * 40, "OPS_PASSWORD"),
-        ("a-long-enough-password", "too-short", "SESSION_SECRET"),
-    ],
-)
-def test_startup_refuses_a_weak_login(monkeypatch: pytest.MonkeyPatch, password: str, secret: str, problem: str) -> None:
-    monkeypatch.setenv("OPS_PASSWORD", password)
-    monkeypatch.setenv("SESSION_SECRET", secret)
-    with pytest.raises(RuntimeError, match=problem):
-        main.check_ops_settings()
